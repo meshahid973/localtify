@@ -23,6 +23,9 @@ export function getCardCoverCssUrl(song?: Song | null) {
   return `url("${coverUrl.replace(/["\\]/g, "\\$&")}")`;
 }
 
+/** Matches the cover fade-in (.coverAura > img opacity transition in App.css). */
+const FADE_MS = 220;
+
 export const Cover = memo(function Cover({ song, className, priority = "auto", preferThumbnail = false, fallbackMode = "illustration" }: { song: Song | null; className: string; priority?: CoverImagePriority; preferThumbnail?: boolean; fallbackMode?: "illustration" | "monogram" }) {
   const [failedSources, setFailedSources] = useState<Record<string, boolean>>({});
   // Readiness is tied to the URL that actually loaded. A song update that keeps the same URL must not
@@ -70,6 +73,17 @@ export const Cover = memo(function Cover({ song, className, priority = "auto", p
   }
   const hasCover = Boolean(coverSrc);
   const imageReady = hasCover && loadedSrc === coverSrc;
+  // Which song the last loaded image belongs to, so a recycled row never shows another song's art.
+  const loadedFor = useRef({ src: "", songId: "", at: 0 });
+  if (loadedSrc && loadedFor.current.src !== loadedSrc) loadedFor.current = { src: loadedSrc, songId: songId || "", at: performance.now() };
+  // When a visible cover switches source (for example the sized thumbnail arriving after launch),
+  // keep the old image up until the new one has loaded instead of blanking to the placeholder.
+  const previousSrc = hasCover && !imageReady && loadedSrc && loadedFor.current.songId === (songId || "") && !failedSources[loadedSrc] ? loadedSrc : "";
+  const showsArt = imageReady || Boolean(previousSrc);
+  // A source layered over art that had finished fading in skips its own fade when it loads; over art
+  // still fading in (FADE_MS), the normal fade looks smoother than a pop.
+  const instantSrc = useRef("");
+  if (previousSrc && instantSrc.current !== coverSrc && performance.now() - loadedFor.current.at > FADE_MS) instantSrc.current = coverSrc;
   const imageRef = useRef<HTMLImageElement>(null);
   // A memory/disk-cached image may already be complete before its load handler.
   useLayoutEffect(() => {
@@ -86,7 +100,7 @@ export const Cover = memo(function Cover({ song, className, priority = "auto", p
   return (
     <div
       ref={anchor}
-      className={`coverAura ${className} ${hasCover ? "hasCover" : "noCover"} ${imageReady ? "coverReady" : "coverLoading"}`}
+      className={`coverAura ${className} ${hasCover ? "hasCover" : "noCover"} ${showsArt ? "coverReady" : "coverLoading"}`}
       style={style}
       data-cover-title={song?.title ?? "localtify"}
     >
@@ -94,11 +108,17 @@ export const Cover = memo(function Cover({ song, className, priority = "auto", p
         {fallback}
       </span>
 
-      {hasCover ? (
+      {/* One keyed list so React keeps the already-decoded <img> node when a newer source is layered on top. */}
+      {[
+        previousSrc ? (
+          <img key={previousSrc} className="coverImage isLoaded" src={previousSrc} alt="" aria-hidden="true"
+            width={coverIntrinsicSize} height={coverIntrinsicSize} draggable={false} decoding="async" referrerPolicy="no-referrer" />
+        ) : null,
+        hasCover ? (
         <img
           key={coverSrc}
           ref={imageRef}
-          className={`coverImage ${imageReady ? "isLoaded" : ""}`}
+          className={`coverImage ${imageReady ? "isLoaded" : ""} ${instantSrc.current === coverSrc ? "coverImageInstant" : ""}`}
           src={coverSrc}
           alt=""
           width={coverIntrinsicSize}
@@ -111,7 +131,8 @@ export const Cover = memo(function Cover({ song, className, priority = "auto", p
           onLoad={() => setLoadedSrc(coverSrc)}
           onError={() => setFailedSources((old) => ({ ...old, [coverSrc]: true }))}
         />
-      ) : null}
+        ) : null
+      ]}
     </div>
   );
 });

@@ -483,6 +483,12 @@ body.isResizingSidebar{
     opacity 220ms ease !important;
 }
 
+/* A source replacing art that is already on screen appears at once: fading it in from transparent
+   would flash the placeholder between the two images. */
+.coverAura > img.coverImageInstant{
+  transition: none !important;
+}
+
 .coverAura:hover > img{
   transform: scale(1.018) translateZ(0) !important;
   filter: saturate(1.05) contrast(1.02) !important;

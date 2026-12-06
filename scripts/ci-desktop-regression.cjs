@@ -976,8 +976,10 @@ server.listen(5173,async()=>{
             assert.equal(analyticsAppearance.menuIcons,1,"Analytics options do not render a redundant chevron");
             assert.equal(await win.webContents.executeJavaScript("document.querySelectorAll('section[data-slot=\"line-chart\"] table tbody tr').length"),Math.max(calendar.byBucket.length,calendar.comparison.byBucket.length),"accessible chart preserves the full current and previous UTC months");
             await win.webContents.executeJavaScript("(()=>{const button=[...document.querySelectorAll('button')].find(b=>b.getAttribute('aria-label')==='Previous period');button?.click();})()");
-            await until(()=>win.webContents.executeJavaScript("document.querySelector('.analyticsV4PeriodNav span')?.textContent.includes('October')"),"historic calendar navigation");
             const previous=await win.webContents.executeJavaScript("window.localitfy.getListeningCalendarSummary({range:'month',offset:1})");
+            // The page names the month in English UTC; derive it so the check works in any month of the year.
+            const previousMonth=new Intl.DateTimeFormat("en",{month:"long",timeZone:"UTC"}).format(new Date(previous.startAt));
+            await until(()=>win.webContents.executeJavaScript(`document.querySelector('.analyticsV4PeriodNav span')?.textContent.includes(${JSON.stringify(previousMonth)})`),"historic calendar navigation");
             assert.equal(await win.webContents.executeJavaScript("document.querySelectorAll('section[data-slot=\"line-chart\"] table tbody tr').length"),Math.max(previous.byBucket.length,previous.comparison.byBucket.length),"historical comparison retains both UTC calendars");
           }
           const geometry=await win.webContents.executeJavaScript(`(()=>{

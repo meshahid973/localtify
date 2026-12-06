@@ -17,3 +17,14 @@ test("song updates cannot hide an image that already loaded", () => {
   const resetEffect = source.slice(source.indexOf("useEffect(() => {"), source.indexOf("return ("));
   assert.doesNotMatch(resetEffect, /setLoadedSrc\(\s*["']{2}\s*\)/);
 });
+
+test("a visible cover stays up while a newer source for the same song loads", () => {
+  // After launch the sized thumbnail arrives after the first image has shown; replacing the <img>
+  // outright blanked every cover to the placeholder for a moment.
+  assert.match(source, /loadedFor\.current\.songId === \(songId \|\| ""\)/, "only the same song's art is carried over");
+  assert.match(source, /<img key=\{previousSrc\} className="coverImage isLoaded"/);
+  assert.match(source, /\$\{showsArt \? "coverReady" : "coverLoading"\}/);
+  assert.match(source, /\{\[\s*previousSrc \?/, "both images sit in one keyed list so the decoded node is reused");
+  const css = fs.readFileSync("src/App.css", "utf8");
+  assert.match(css, /\.coverAura > img\.coverImageInstant\{\s*transition: none !important;/, "the replacement does not fade in from transparent");
+});
