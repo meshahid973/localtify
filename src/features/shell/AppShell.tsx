@@ -283,7 +283,7 @@ export default function AppShell(props: AppShellProps) {
                       openEditAlbumBuilder={albums.openEditAlbumBuilder} />
                   : <AlbumsView {...albums} />) : null}
                 {view === "artists" ? (detail?.kind === "artist"
-                  ? <ArtistPage key={detail.id} id={detail.id} {...pageProps} openSimilar={openSimilarSongs} />
+                  ? <ArtistPage key={detail.id} id={detail.id} {...pageProps} albums={albums.localAlbums} openSimilar={openSimilarSongs} />
                   : <ArtistsView {...artists} />) : null}
                 {view === "genres" ? (detail?.kind === "genre"
                   ? <GenrePage key={detail.id} id={detail.id} {...pageProps} openSimilar={openSimilarSongs} />

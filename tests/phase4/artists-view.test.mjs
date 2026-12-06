@@ -39,7 +39,7 @@ test("artist cards open the artist page, play from their button, and share the c
   assert.match(page, /actions\.playCollection\(target, \{ shuffle: true \}\)/);
   assert.match(page, /actions\.queueCollection\(playbackTarget\)/);
   assert.match(page, /const playbackTarget = sort === "library" \? target : \{\.\.\.target,songs:sorted\}/);
-  assert.doesNotMatch(page, /<AlbumShelf/);
+  assert.match(page, /<AlbumShelf title="Albums" albums=\{albums\} \/>/, "artist pages list the artist's albums");
 });
 
 // Exercise the real parser; source-pattern checks alone miss metadata bugs.
