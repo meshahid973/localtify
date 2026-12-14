@@ -177,3 +177,13 @@ test("song lookups reuse the indexed snapshot without returning stale tracks", (
   reconcileLibraryIndex(duplicate);
   assert.equal(lookupLibrarySong(duplicate, "a"), a);
 });
+
+test("artist facets follow guests named in a song title", () => {
+  const a = song("a");
+  const first = reconcileLibraryIndex([a]);
+  assert.equal(first.artistCount, 1);
+  const guested = reconcileLibraryIndex([{ ...a, title: "Song a (feat. Guest)" }], first);
+  assert.equal(guested.artistCount, 2, "a guest added in the title is counted");
+  const removed = reconcileLibraryIndex([{ ...a, title: "Song a" }], guested);
+  assert.equal(removed.artistCount, 1, "and uncounted when the title drops it");
+});

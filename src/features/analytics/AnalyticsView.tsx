@@ -4,7 +4,7 @@ import { ChevronLeft, ChevronRight, Ellipsis } from "lucide-react";
 import { isAndroidApp } from "../../app/platform";
 import { PageHeader } from "../../shared/ui/PageHeader";
 import { Cover } from "../covers/Cover";
-import { splitArtistCredits } from "../artists/artistCredits";
+import { songArtistCredits } from "../artists/artistCredits";
 import { artistTarget, useAppActions } from "../shell/appActions";
 import { formatAnalyticsDuration } from "./formatters";
 import { isListeningCalendarSummary, type ListeningCalendarRange, type ListeningCalendarSummary } from "./listeningSummary";
@@ -48,7 +48,7 @@ function breakdown(songs: Song[], summary: ListeningCalendarSummary | null) {
   for (const entry of summary?.bySong || []) {
     const song = byId.get(entry.id);
     if (!song) continue;
-    const credits = splitArtistCredits(song.artist);
+    const credits = songArtistCredits(song);
     // Split an event's duration between credited artists so the rankings never invent extra time.
     let allocated = 0;
     credits.forEach((name, i) => {
@@ -227,7 +227,7 @@ export default function AnalyticsView({
               <span className="analyticsV4Rank">{index+1}</span>
               <Cover song={song} className="analyticsV4Artwork analyticsV4ArtistArtwork" preferThumbnail />
               <div className="analyticsV4TrackName">
-                <button type="button" title={"Open " + name} onClick={() => actions.openCollection(artistTarget(name, songs.filter(track => splitArtistCredits(track.artist).some(credit => credit.toLocaleLowerCase() === name.toLocaleLowerCase()))))}>{name}</button>
+                <button type="button" title={"Open " + name} onClick={() => actions.openCollection(artistTarget(name, songs.filter(track => songArtistCredits(track).some(credit => credit.toLocaleLowerCase() === name.toLocaleLowerCase()))))}>{name}</button>
                 <span>Artist</span>
               </div>
               <span className="analyticsV4Duration">{readableDuration(ms)}</span>

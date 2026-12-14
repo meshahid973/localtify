@@ -1,5 +1,5 @@
 import type { Song } from "../library/song.types";
-import { splitArtistCredits } from "../artists/artistCredits";
+import { songArtistCredits } from "../artists/artistCredits";
 import { buildSongSearchEntryCached } from "./search.utils";
 import type { SongSearchEntry } from "./search.utils";
 
@@ -26,7 +26,7 @@ export function lookupLibrarySong(songs: readonly Song[], id: string, hint?: num
 const edits = new WeakMap<readonly Song[], {before: WeakRef<readonly Song[]>; index: number}>();
 
 function artistKeys(song: Song): string[] {
-  return [...new Set(splitArtistCredits(song.artist).map(name => name.toLocaleLowerCase()))];
+  return [...new Set(songArtistCredits(song).map(name => name.toLocaleLowerCase()))];
 }
 
 function albumKey(song: Song): string {
@@ -93,7 +93,8 @@ export function reconcileLibraryIndex(songs: readonly Song[], previous?: Library
       songIndexById.set(song.id, index);
     }
     searchEntries[index] = unchanged ? oldEntry : buildSongSearchEntryCached(song, oldEntry, facets);
-    if (!oldSong || oldSong.artist !== song.artist) {
+    // Credits come from the artist field and guests named in the title ("Song (feat. X)").
+    if (!oldSong || oldSong.artist !== song.artist || oldSong.title !== song.title) {
       if (oldSong) for (const key of artistKeys(oldSong)) count(artistWrite(), key, -1);
       for (const key of artistKeys(song)) count(artistWrite(), key, 1);
     }

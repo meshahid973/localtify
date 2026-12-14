@@ -16,7 +16,14 @@ const dependencies = {
   "../../shared/storage/localStorage": { makeLocalId: () => "test" },
   "../search/search.utils": { prettyTitle, prettyMeta: (s) => s },
   "../covers/Cover": { getCardCoverUrl: () => "" },
-  "../covers/cover.ambient": { getRendererSafeImageUrl: (s) => s || "" }
+  "../covers/cover.ambient": { getRendererSafeImageUrl: (s) => s || "" },
+  "../artists/artistCredits": (() => {
+    const credits = {};
+    runInNewContext(ts.transpileModule(read("src/features/artists/artistCredits.ts"), {
+      compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 }
+    }).outputText, { exports: credits });
+    return credits;
+  })()
 };
 runInNewContext(outputText, {
   exports,
@@ -164,4 +171,44 @@ test("album edit preserves missing IDs and ignores stale cover picks", () => {
   assert.match(controller, /albumBuilderMode === "edit" \? \[\.\.\.new Set\(albumDraftSongIds\)\] : playableSongIds/);
   assert.match(controller, /if \(request !== albumCoverRequestRef\.current\) return/);
   assert.match(controller, /function deleteEditingManualAlbum\(\)/);
+});
+
+test("guest credits keep album tracks on one album by the lead artist", () => {
+  const tracks = [
+    song(1, { album: "Wallsocket", artist: "underscores", filePath: "/music/ws/01.flac" }),
+    song(2, { album: "Wallsocket", artist: "underscores with gabby start", filePath: "/music/ws/02.flac" }),
+    song(3, { album: "Wallsocket", artist: "underscores with henhouse!", filePath: "/music/ws/03.flac" })
+  ];
+  const albums = exports.buildLocalAlbumEntries(tracks);
+  assert.equal(albums.length, 1);
+  assert.equal(albums[0].albumArtist, "underscores");
+  assert.equal(albums[0].trackCount, 3);
+});
+
+test("one duet or untagged track does not turn an artist's album into Various Artists", () => {
+  const dir = "/music/Kim Petras/Feed the Beast/";
+  const tracks = [
+    ...Array.from({ length: 12 }, (_, i) => song(100 + i, { album: "Feed the Beast", artist: "Kim Petras", filePath: dir + i + ".mp3" })),
+    song(120, { album: "Feed the Beast", artist: "Kim Petras with Nicki Minaj", filePath: dir + "a.mp3" }),
+    song(121, { album: "Feed the Beast", artist: "Sam Smith & Kim Petras", filePath: dir + "b.mp3" }),
+    song(122, { album: "Feed the Beast", artist: "unknown artist", filePath: dir + "c.mp3" })
+  ];
+  const albums = exports.buildLocalAlbumEntries(tracks);
+  assert.equal(albums.length, 1);
+  assert.equal(albums[0].albumArtist, "Kim Petras");
+  assert.equal(albums[0].trackCount, 15);
+
+  const madvillainy = exports.buildLocalAlbumEntries([
+    ...Array.from({ length: 5 }, (_, i) => song(200 + i, { album: "Madvillainy", artist: i ? "Madvillain" : "Madvillain feat. MED", filePath: "/music/mv/" + i + ".mp3" })),
+    song(210, { album: "Madvillainy", artist: "Madlib & MF DOOM", filePath: "/music/mv/x.mp3" })
+  ]);
+  assert.deepEqual(Array.from(madvillainy, (album) => album.albumArtist), ["Madvillain"]);
+});
+
+test("a real compilation with no main artist stays Various Artists", () => {
+  const artists = ["Artist A", "Artist B", "Artist C feat. Artist A", "Artist D", "Artist E"];
+  const albums = exports.buildLocalAlbumEntries(artists.map((artist, i) =>
+    song(300 + i, { album: "Soundtrack", artist, filePath: "/music/Soundtrack/" + i + ".mp3" })));
+  assert.equal(albums.length, 1);
+  assert.equal(albums[0].albumArtist, "Various Artists");
 });

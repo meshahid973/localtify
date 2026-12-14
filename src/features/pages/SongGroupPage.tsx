@@ -5,7 +5,7 @@ import { Cover } from "../covers/Cover";
 import { CollectionArtwork } from "../covers/CollectionArtwork";
 import { LocaltifyStateCard } from "../../shared/ui/LocaltifyViewUi";
 import { formatTime } from "../../shared/utils/format";
-import { splitArtistCredits } from "../artists/artistCredits";
+import { preferredArtistSpelling, songArtistCredits } from "../artists/artistCredits";
 import { splitGenreCredits } from "../genres/genreCredits";
 import { useGenreTaggedSongs } from "../genres/useGenreTaggedSongs";
 import { artistTarget, genreTarget, playableIds, useAppActions } from "../shell/appActions";
@@ -28,19 +28,19 @@ export type SongGroupPageProps = {
 
 const TOP_SONGS = 10;
 
-/** The songs credited to one name (artist or genre), keeping the name as it is written in the tags. */
+/** The songs credited to one name (artist or genre), named with its most used spelling in the tags. */
 function collect(songs: Song[], id: string, credits: (song: Song) => string[]) {
-  let name = "";
+  const spellings = new Map<string, number>();
   const members = songs.filter((song) => credits(song).some((credit) => {
     if (credit.toLocaleLowerCase() !== id) return false;
-    name ||= credit;
+    spellings.set(credit, (spellings.get(credit) || 0) + 1);
     return true;
   }));
-  return { name, members };
+  return { name: preferredArtistSpelling(spellings), members };
 }
 
 export function ArtistPage(props: SongGroupPageProps) {
-  const group = useMemo(() => collect(props.songs, props.id, (song) => splitArtistCredits(song.artist)), [props.songs, props.id]);
+  const group = useMemo(() => collect(props.songs, props.id, (song) => songArtistCredits(song)), [props.songs, props.id]);
   return <SongGroupBody key={props.id} {...props} kind="artist" name={group.name} members={group.members} loading={false} />;
 }
 
@@ -107,7 +107,7 @@ function SongGroupBody({ kind, name, members, loading, currentId, isPlaying, tog
           <h2>{members.some((song) => song.playCount > 0) ? "Popular" : "Songs"}</h2>
          </div>
         {!shown.length ? <p role="status">No matching tracks.</p> : null}
-        <TrackList songs={shown} currentId={currentId} isPlaying={isPlaying} hideArtist={kind === "artist" ? name : undefined}
+        <TrackList songs={shown} currentId={currentId} isPlaying={isPlaying}
           playFrom={(songId) => actions.playCollection({ ...target, songs: filtered }, { startId: songId })}
           toggleLike={toggleLike} openPlaylistPicker={openPlaylistPicker} />
         {!query.trim() && sort==="library" && popular.length > TOP_SONGS ? (

@@ -5,6 +5,7 @@ import { makeLocalId } from "../../shared/storage/localStorage";
 import { prettyMeta, prettyTitle } from "../search/search.utils";
 import { getCardCoverUrl } from "../covers/Cover";
 import { getRendererSafeImageUrl } from "../covers/cover.ambient";
+import { leadArtistCredit, preferredArtistSpelling, primaryArtistCredit, splitArtistCredits } from "../artists/artistCredits";
 
 
 const UNKNOWN_ALBUM_NAMES = new Set([
@@ -38,8 +39,15 @@ export function isUsefulAlbumName(value: unknown) {
   return normalized.length > 0 && !UNKNOWN_ALBUM_NAMES.has(normalized);
 }
 
+/** The album artist tag, or else the track credit without its guests ("x with y" → "x"). */
 export function getAlbumArtist(song: Song) {
-  return normalizeAlbumValue((song as any).albumArtist || song.artist || "unknown artist") || "unknown artist";
+  return normalizeAlbumValue((song as any).albumArtist || leadArtistCredit(song.artist)) || "unknown artist";
+}
+
+/** Groups an album's tracks: guests and lead-credit variants ("x", "x, y") stay on one album. */
+function albumArtistKey(song: Song) {
+  const tagged = normalizeAlbumValue((song as any).albumArtist);
+  return albumKeyPart(tagged || primaryArtistCredit(song.artist));
 }
 
 export function getAlbumYear(song: Song) {
@@ -171,19 +179,55 @@ function albumTrackNumber(song: Song) {
   return prefix ? Number(prefix[1]) : 0;
 }
 
+type CreditTally = Map<string, { count: number; spellings: Map<string, number> }>;
+type AlbumFolderStats = { tracks: number; leads: CreditTally; credits: CreditTally };
+
+function tallyCredit(tally: CreditTally, name: string) {
+  if (!name || name.toLocaleLowerCase() === "unknown artist") return;
+  const key = albumKeyPart(name);
+  const entry = tally.get(key) || { count: 0, spellings: new Map<string, number>() };
+  entry.count += 1;
+  entry.spellings.set(name, (entry.spellings.get(name) || 0) + 1);
+  tally.set(key, entry);
+}
+
+function mostCredited(tally: CreditTally) {
+  let best: { count: number; spellings: Map<string, number> } | null = null;
+  for (const entry of tally.values()) if (!best || entry.count > best.count) best = entry;
+  return best;
+}
+
+/**
+ * Who an untagged album folder belongs to. A whole lead credit on most of the tracks wins
+ * ("Madvillain" over three "Madlib & MF DOOM" tracks), then any single artist on most of them
+ * ("Kim Petras" on "Sam Smith & Kim Petras"). Only folders with no such artist are compilations, so one
+ * stray duet, mis-tagged download or "unknown artist" track no longer turns an album into Various Artists.
+ */
+function albumFolderArtist(stats: AlbumFolderStats): string | null {
+  for (const tally of [stats.leads, stats.credits]) {
+    const best = mostCredited(tally);
+    if (best && best.count * 2 > stats.tracks) return preferredArtistSpelling(best.spellings);
+  }
+  return stats.leads.size > 1 ? null : "";
+}
+
 export function buildLocalAlbumEntries(inputSongs: Song[]): LocalAlbumEntry[] {
   const groups = new Map<string, LocalAlbumEntry>();
-  const folderArtists = new Map<string, Set<string>>();
+  const folders = new Map<string, AlbumFolderStats>();
 
   for (const song of inputSongs) {
     if (!isPlayableSong(song) || !isUsefulAlbumName(song.album) || normalizeAlbumValue((song as any).albumArtist)) continue;
     const directory = songAlbumDirectory(song);
     if (!directory) continue;
     const group = albumKeyPart(song.album) + "\0" + directory;
-    let artists = folderArtists.get(group);
-    if (!artists) { artists = new Set(); folderArtists.set(group, artists); }
-    artists.add(albumKeyPart(song.artist || "unknown artist"));
+    let stats = folders.get(group);
+    if (!stats) { stats = { tracks: 0, leads: new Map(), credits: new Map() }; folders.set(group, stats); }
+    stats.tracks += 1;
+    tallyCredit(stats.leads, leadArtistCredit(song.artist));
+    for (const name of splitArtistCredits(song.artist)) tallyCredit(stats.credits, name);
   }
+  const folderArtists = new Map<string, string | null>();
+  for (const [group, stats] of folders) folderArtists.set(group, albumFolderArtist(stats));
 
   inputSongs.forEach((song) => {
     if (!isPlayableSong(song) || !isUsefulAlbumName(song.album)) return;
@@ -191,12 +235,14 @@ export function buildLocalAlbumEntries(inputSongs: Song[]): LocalAlbumEntry[] {
     const title = normalizeAlbumValue(song.album);
     const directory = songAlbumDirectory(song);
     const folderKey = albumKeyPart(title) + "\0" + directory;
-    const compilation = !normalizeAlbumValue((song as any).albumArtist) &&
-      Boolean(directory && (folderArtists.get(folderKey)?.size || 0) > 1);
-    const albumArtist = compilation ? "Various Artists" : getAlbumArtist(song);
+    const tagged = Boolean(normalizeAlbumValue((song as any).albumArtist));
+    // null: a compilation; "": nobody to credit (all "unknown artist"); otherwise the folder's artist.
+    const folderArtist = !tagged && directory ? folderArtists.get(folderKey) : undefined;
+    const compilation = folderArtist === null;
+    const albumArtist = compilation ? "Various Artists" : folderArtist || getAlbumArtist(song);
     const key = compilation
       ? albumKeyPart(title) + "__various_" + albumDirectoryId(directory)
-      : albumKeyPart(title) + "__" + albumKeyPart(albumArtist);
+      : albumKeyPart(title) + "__" + (folderArtist ? albumKeyPart(folderArtist) : albumArtistKey(song));
     const existing = groups.get(key);
 
     if (existing) {
