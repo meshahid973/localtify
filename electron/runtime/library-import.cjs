@@ -105,7 +105,9 @@ function createLibraryImportRuntime({getSongs, getSong, insertSongs, patchSong, 
     const title = String(track?.title || track?.name || "").trim();
     // Public Spotify pages can leave out the artist: then use who posted the matched video, never the "spotify_<id>" file prefix.
     const matchedArtist = String(sourceInfo?.matchedArtist || "").replace(/\s+-\s+topic$|\s*vevo$/i, "").trim();
-    const artist = String(track?.artist || track?.artists || "").trim() || matchedArtist || (/^spotify_/i.test(baseSong.artist) ? "unknown artist" : "");
+    // Album-mates know the artist better than a video uploader ("Gossip Music Official" for Tame Impala's "Gossip").
+    const albumArtist = String(sourceInfo?.albumArtist || "").trim();
+    const artist = String(track?.artist || track?.artists || "").trim() || albumArtist || matchedArtist || (/^spotify_/i.test(baseSong.artist) ? "unknown artist" : "");
     const album = String(track?.albumName || track?.album || "").trim();
     const coverUrl = String(track?.coverUrl || track?.spotifyCoverUrl || track?.albumCoverUrl || "").trim();
     const duration = Number(track?.duration || Math.round(Number(track?.durationMs || 0) / 1000) || baseSong.duration || 0);

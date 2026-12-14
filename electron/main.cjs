@@ -47,6 +47,7 @@ const shutdown = createAppShutdownRuntime({
 const { createMediaServerRuntime } = require("./runtime/media-server.cjs");
 const { createThumbnailRuntime } = require("./runtime/thumbnail-runtime.cjs");
 const { createGenreMetadataBackfill } = require("./runtime/genre-backfill.cjs");
+const { createSpotifyAlbumArtistRepair } = require("./runtime/spotify-album-artists.cjs");
 const { createSpotifyClient, SPOTIFY_BROWSER_UA } = require("./runtime/spotify-client.cjs");
 const { createLibraryImportRuntime } = require("./runtime/library-import.cjs");
 const { cleanAlbumFolderText, parseAlbumTrackFileName, albumTrackNumberFromFileName } = require("./runtime/album-import-utils.cjs");
@@ -160,6 +161,7 @@ const genreMetadataBackfill = createGenreMetadataBackfill({
   getSettings, saveSettings, getSongs, getSong, patchSong, fileExists, isAudioFile,
   readLocalAudioMetadata, yieldToMainLoop
 });
+const repairSpotifyAlbumArtists = createSpotifyAlbumArtistRepair({ getSettings, saveSettings, getSongs, getSong, patchSong });
 
 function clearFileInfoCache() {
   fileInfoCache.clear();
@@ -1285,6 +1287,7 @@ app.whenReady().then(async () => {
   ipcRouter.handle("app:bootstrap", createBootstrapHandler({
     yieldToMainLoop,
     backfillGenres: () => genreMetadataBackfill.run(),
+    repairImportedArtists: repairSpotifyAlbumArtists,
     scheduleCoverWarmup: scheduleCoverThumbnailWarmup,
     listSongs: listSongsShaped,
     getSettings,

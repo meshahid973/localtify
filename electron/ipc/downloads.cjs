@@ -1,4 +1,6 @@
 "use strict";
+
+const { albumArtistFromMates } = require("../runtime/spotify-album-artists.cjs");
 const { downloadAudioUrls, downloadSpotifyBatch, cancelActiveDownloads, listDownloadJobs, runDownloadOperation, getDownloadRecoveryRequest, clearDownloadJobs } = require("../downloader.cjs");
 const { finalizeDownloadImport } = require("../runtime/download-imports.cjs");
 const { filePathKey } = require("../runtime/path-identity.cjs");
@@ -103,7 +105,8 @@ function registerDownloadsIpc(ipcRouter, { dialog, shell, getWindow, getDownload
             spotifyImportMap.push({ spotifyTrackId, songId: existing.id, filePath });
             continue;
           }
-          const sourceInfo = { sourceTrackId: spotifyTrackId, sourceUrl: String(item.spotifyUrl || track?.spotifyUrl || (spotifyTrackId ? `https://open.spotify.com/track/${spotifyTrackId}` : "")).trim(), sourceProvider: String(item.provider || "youtube"), sourceProviderUrl: String(item.providerUrl || ""), sourceMatchScore: Number(item.matchScore || 0), matchedArtist: item.matchedArtist };
+          const albumArtist = String(track?.artist || track?.artists || "").trim() ? "" : albumArtistFromMates({ album: track?.albumName || track?.album, filePath, tracks, songs: [...existingByPath.values()] });
+          const sourceInfo = { albumArtist, sourceTrackId: spotifyTrackId, sourceUrl: String(item.spotifyUrl || track?.spotifyUrl || (spotifyTrackId ? `https://open.spotify.com/track/${spotifyTrackId}` : "")).trim(), sourceProvider: String(item.provider || "youtube"), sourceProviderUrl: String(item.providerUrl || ""), sourceMatchScore: Number(item.matchScore || 0), matchedArtist: item.matchedArtist };
           const song = await makeSongFromFileWithExactSpotifyTrack(filePath, track, pixelArtFiles, usedCovers, sourceInfo);
           importedSongs.push(song);
           existingByPath.set(filePathKey(filePath), song);
