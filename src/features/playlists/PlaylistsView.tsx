@@ -14,6 +14,7 @@ import { PageHeader } from "../../shared/ui/PageHeader";
 import { LocaltifyStateCard, MetaDividerDot } from "../../shared/ui/LocaltifyViewUi";
 import { VirtualPlaylistTrackList } from "./components/VirtualPlaylistTrackList";
 import PlaylistCoverCollage from "./components/PlaylistCoverCollage";
+import { pickPlaylistCollageSongs } from "./playlistCollage";
 import { preparePlaylistArtwork } from "./playlistArtwork";
 import { formatTime } from "../../shared/utils/format";
 import type { usePlaylistsController } from "./usePlaylistsController";
@@ -147,6 +148,7 @@ export default function PlaylistsView(props: PlaylistsViewProps) {
   const detailPlaylist: Playlist | null = detailId ? playlistSummaries.find((summary: { playlist: Playlist }) => summary.playlist.id === detailId)?.playlist ?? null : null;
   const detailSongs = useMemo(() => detailPlaylist?.songIds.flatMap((id) => songsById.get(id) ?? []) ?? [], [detailPlaylist, songsById]);
   useEffect(() => { setTrackQuery(""); setTrackSort("library"); setCoverError(""); }, [detailId]);
+  const detailCoverSongs = useMemo(() => pickPlaylistCollageSongs(detailSongs), [detailSongs]);
   const sortedDetailSongs = useMemo(()=>sortLibrarySongs(detailSongs,trackSort),[detailSongs,trackSort]);
   const filteredDetailSongs = useMemo(()=>filterCollectionSongs(sortedDetailSongs,trackQuery),[sortedDetailSongs,trackQuery]);
   const smartDialog = smartEditing !== undefined ? (
@@ -186,7 +188,7 @@ export default function PlaylistsView(props: PlaylistsViewProps) {
         <CollectionHero
           typeLabel={detailPlaylist.rules ? "smart playlist" : "playlist"}
           title={detailPlaylist.name}
-          cover={<PlaylistCoverCollage songs={detailSongs} coverArtwork={detailPlaylist.coverArtwork} className="collectionHeroCover playlistCoverCollage" />}
+          cover={<PlaylistCoverCollage songs={detailCoverSongs} coverArtwork={detailPlaylist.coverArtwork} className="collectionHeroCover playlistCoverCollage" />}
           coverSong={target.coverSong}
           byline={detailPlaylist.rules ? <span className="smartPlaylistSummary">{describeSmartRules(detailPlaylist.rules)}</span> : undefined}
           stats={`${detailSongs.length} song${detailSongs.length === 1 ? "" : "s"} · ${formatTime(detailSongs.reduce((total, song) => total + (Number(song.duration) || 0), 0))}`}
@@ -333,7 +335,7 @@ export default function PlaylistsView(props: PlaylistsViewProps) {
           </div>
 
           <div className="collectionBrowseGrid">
-            {visiblePlaylists.length ? visiblePlaylists.map(({ playlist, previewSongs, songCount, duration }, index) => (
+            {visiblePlaylists.length ? visiblePlaylists.map(({ playlist, previewSongs, coverSongs, songCount, duration }, index) => (
               <MediaCard
                 key={playlist.id}
                 className={`collectionBrowseCard playlistShelfCard ${activePlaylistId === playlist.id ? "playing" : ""} ${playlistDragOverPlaylistId === playlist.id ? "dropTarget" : ""}`}
@@ -347,7 +349,7 @@ export default function PlaylistsView(props: PlaylistsViewProps) {
                 onDragLeave={(event) => handlePlaylistShelfDragLeave(event, playlist.id)}
                 onDrop={(event) => handlePlaylistShelfDrop(event, playlist.id)}
                 title={playlist.rules ? "Open smart playlist" : "Drop a song here to add it"}
-                cover={<PlaylistCoverCollage songs={previewSongs} coverArtwork={playlist.coverArtwork} className="collectionBrowseCardCover playlistCoverCollage" />}
+                cover={<PlaylistCoverCollage songs={coverSongs} coverArtwork={playlist.coverArtwork} className="collectionBrowseCardCover playlistCoverCollage" />}
               >
                 <span >
                   <strong>{playlist.name}</strong>

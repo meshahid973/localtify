@@ -6,7 +6,7 @@ import { prettyMeta, prettyTitle } from "../search";
 import { formatTime } from "../../shared/utils/format";
 import type { SimilarSongsResult } from "./analysis.types";
 import type { SimilarSeed } from "./similarSeed";
-import PlaylistCoverCollage from "../playlists/components/PlaylistCoverCollage";
+import { MixCoverArtwork } from "../covers/MixCoverArtwork";
 import "./similar-songs.css";
 
 export type SimilarSongsDialogProps = {
@@ -102,7 +102,7 @@ export default function SimilarSongsDialog({ seed, songsById, currentId, returnF
     <section className="similarSongsContent">
       <header className="similarSongsHeader">
         {seed.kind === "song" ? <Cover song={seed.song} className="similarSongsSeedCover" />
-          : <PlaylistCoverCollage songs={seed.songs} className="playlistCoverCollage similarSongsSeedCover" />}
+          : <MixCoverArtwork songs={seed.songs} className="similarSongsSeedCover" />}
         <div className="similarSongsHeading"><p className="similarSongsEyebrow">From your library</p>
           <h2 id="similar-songs-title">{seed.kind === "song" ? "Similar songs" : seed.title}</h2>
           <p className="similarSongsSeedTitle">{seed.kind === "song" ? `${prettyTitle(seed.song.title)} · ${prettyMeta(seed.song.artist)}` : seed.label}</p></div>

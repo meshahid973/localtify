@@ -14,6 +14,8 @@ export type Playlist = {
 export type PlaylistSummary = {
   playlist: Playlist;
   previewSongs: Song[];
+  /** One song per distinct cover, picked for the playlist collage. */
+  coverSongs: Song[];
   songCount: number;
   duration: number;
 };

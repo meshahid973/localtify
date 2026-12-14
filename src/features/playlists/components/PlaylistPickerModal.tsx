@@ -7,6 +7,7 @@ import { displaySongPickerSublineV444, displaySongTitleV444 } from "../../librar
 import type { Song } from "../../library/song.types";
 import type { Playlist } from "../playlist.types";
 import PlaylistCoverCollage from "./PlaylistCoverCollage";
+import { pickPlaylistCollageSongs } from "../playlistCollage";
 import "./playlist-picker.css";
 
 type MembershipProps = {
@@ -49,8 +50,8 @@ export function PlaylistMembershipDialog({label, title, subtitle, songIds, name,
       }
       addedCount = matched.size;
     }
-    const previewSongs = playlist.songIds.slice(0, 4).map(id=>songsById.get(id)).filter((song): song is Song=>Boolean(song));
-    return {playlist, addedCount, previewSongs};
+    const coverSongs = pickPlaylistCollageSongs(playlist.songIds.flatMap(id=>songsById.get(id) ?? []));
+    return {playlist, addedCount, coverSongs};
   }), [matching, visibleCount, requestedIds, songsById]);
   const collision = playlists.some(item => item.rules && item.name.trim().toLocaleLowerCase() === name.trim().toLocaleLowerCase());
   async function save(action: () => Promise<boolean>) {
@@ -73,11 +74,11 @@ export function PlaylistMembershipDialog({label, title, subtitle, songIds, name,
         <label className="playlistPickerSearch"><Search size={15} aria-hidden="true"/><input type="search" aria-label="Search playlists" placeholder="Find a playlist" disabled={busy}
           value={query} onChange={event=>{setQuery(event.currentTarget.value);setVisibleCount(PAGE_SIZE);}} autoFocus /></label>
         <div className="playlistPickerList" aria-busy={busy}>
-          {matching.length ? visible.map(({playlist, addedCount, previewSongs}) => {
+          {matching.length ? visible.map(({playlist, addedCount, coverSongs}) => {
             const added = requestedIds.size > 0 && addedCount === requestedIds.size;
             return <button key={playlist.id} className={`playlistPickerItem ${added ? "active" : ""}`} type="button" disabled={busy || !songIds.length || added}
               onClick={()=>void save(()=>onAdd(playlist.id))}>
-              <PlaylistCoverCollage songs={previewSongs} coverArtwork={playlist.coverArtwork} className="playlistPickerCollage playlistCoverCollage"/>
+              <PlaylistCoverCollage songs={coverSongs} coverArtwork={playlist.coverArtwork} className="playlistPickerCollage playlistCoverCollage"/>
               <span><strong>{playlist.name}</strong><small>{added ? "already added" : addedCount ? `${addedCount} of ${songIds.length} already added` : `${playlist.songIds.length} song${playlist.songIds.length === 1 ? "" : "s"}`}</small></span>
               <em>{added ? "added" : "add"}</em>
             </button>;

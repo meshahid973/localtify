@@ -118,6 +118,7 @@ import type { Settings, SettingsCategory } from "./features/settings/settings.ty
 import type { CoverColorSyncMode, SecretMode, SecretTriggerMode, ThemeId } from "./features/settings/theme.types";
 import type { DiscordArtMode } from "./features/discord/discord.types";
 import type { Playlist, PlaylistSummary } from "./features/playlists/playlist.types";
+import { pickPlaylistCollageSongs } from "./features/playlists/playlistCollage";
 import { resolveSimilarSeed, type SimilarSeedRequest } from "./features/analysis/similarSeed";
 import type { DuplicatesMergeResult } from "./features/library/duplicates/DuplicatesDialog";
 import { keptForRemoved, remapSongIds } from "./features/library/duplicates/duplicatePlan";
@@ -952,7 +953,7 @@ function MainModeApp() {
     () => view === "playlists" ? playlists.map((playlist) => {
       let duration = 0;
       let songCount = 0;
-      const previewSongs: Song[] = [];
+      const playableSongs: Song[] = [];
 
       for (const songId of playlist.songIds) {
         const song = songsById.get(songId);
@@ -960,10 +961,10 @@ function MainModeApp() {
 
         songCount += 1;
         duration += song.duration || 0;
-        if (previewSongs.length < 4) previewSongs.push(song);
+        playableSongs.push(song);
       }
 
-      return { playlist, previewSongs, songCount, duration };
+      return { playlist, previewSongs: playableSongs.slice(0, 4), coverSongs: pickPlaylistCollageSongs(playableSongs), songCount, duration };
     }) : [],
     [playlists, songsById, view]
   );
