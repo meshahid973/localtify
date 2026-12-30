@@ -119,7 +119,7 @@ function completeDownloadImports(results, songs, error = "") {
     downloadJobs.update(job.id, {
       status: error ? "interrupted" : "done", importPending: Boolean(error), progress: 100,
       pendingOutput: null,
-      message: error ? "Audio saved. Resume to finish adding it to the library." : song ? "Added to library" : "Downloaded",
+      message: error ? "Resume to finish adding this download to the library." : song ? "Added to library" : "Downloaded",
       result: { ...job.result, importedToLibrary: Boolean(song), librarySongId: song?.id || "", error: error || undefined }
     });
   }

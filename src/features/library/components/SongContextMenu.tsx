@@ -3,7 +3,7 @@ import { isAndroidApp } from "../../../app/platform";
 import { Cover } from "../../covers/Cover";
 import { ContextMenuLayer } from "../../../shared/ui/ContextMenuLayer";
 import { prettyMeta, prettyTitle } from "../../search";
-import { splitArtistCredits } from "../../artists/artistCredits";
+import { songArtistCredits } from "../../artists/artistCredits";
 import { hasArtistMark, type NotForMeKind, type NotForMeMarks } from "../../analysis/notForMe";
 import type { Song, SongContextMenuState } from "../song.types";
 import "./song-context-menu.css";
@@ -50,7 +50,7 @@ export default function SongContextMenu({
   if (!state) return null;
   const song = songsById.get(state.songId);
   if (!song) return null;
-  const artistNames = splitArtistCredits(song.artist).slice(0, MAX_ARTIST_LINKS);
+  const artistNames = songArtistCredits(song).slice(0, MAX_ARTIST_LINKS);
   const leadArtist = song.artist?.trim() ? artistNames[0] : "";
   const albumId = getAlbumId?.(song.id);
 

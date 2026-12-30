@@ -108,12 +108,33 @@ function skipRate(stats) {
   return skips ? skips / (skips + finishes + 1) : 0;
 }
 
-// Same split as splitArtistCredits in src/features/artists/artistCredits.ts.
-const ARTIST_CREDIT_SEPARATOR = /;|\s+feat\.?\s+/gi;
-function artistCredits(value) {
-  return String(value ?? "").split(ARTIST_CREDIT_SEPARATOR).map((name) => name.trim().replace(/\s+/g, " ")).filter(Boolean);
+// Same explicit delimiters as splitArtistCredits in src/features/artists/artistCredits.ts.
+const ARTIST_CREDIT_SEPARATOR = /\s*;\s*|\s+(?:feat\.?|ft\.?|featuring)\s+/i;
+const BRACKETED_GUESTS = /[([]\s*(?:feat\.?|ft\.?|featuring)\s+([^()[\]]+)[)\]]/gi;
+const artistKey = value => typeof value === "string" ? value.trim().replace(/\s+/g, " ").toLocaleLowerCase() : "";
+function uniqueArtists(names) {
+  const byKey = new Map();
+  for (const name of names) {
+    const key = artistKey(name);
+    if (key && !byKey.has(key)) byKey.set(key, name.trim().replace(/\s+/g, " "));
+  }
+  return [...byKey.values()];
 }
-function artistKeys(value) { return artistCredits(value).map((name) => name.toLocaleLowerCase()); }
+function structuredCredits(value) {
+  return Array.isArray(value) ? uniqueArtists(value.map(credit => typeof credit === "string" ? credit : credit?.name)) : [];
+}
+function artistCredits(value) {
+  if (Array.isArray(value)) return structuredCredits(value);
+  return typeof value === "string" ? uniqueArtists(value.replace(BRACKETED_GUESTS, ";$1;").split(ARTIST_CREDIT_SEPARATOR)) : [];
+}
+function artistKeys(value) { return artistCredits(value).map(artistKey); }
+function songArtistCredits(record) {
+  const supplied = structuredCredits(record.artistCredits);
+  const identity = supplied.length ? supplied : structuredCredits(record.identity?.artistCredits);
+  if (identity.length) return identity;
+  const guests = [...String(record.title || "").matchAll(BRACKETED_GUESTS)].flatMap(match => artistCredits(match[1]));
+  return uniqueArtists([...artistCredits(record.artist), ...guests]);
+}
 function readStringList(database, key) {
   try {
     const value = JSON.parse(database.prepare("SELECT value FROM settings WHERE key = ?").get(key)?.value ?? "[]");
@@ -123,8 +144,8 @@ function readStringList(database, key) {
 /** A test for `{ songId, artist }` records: the song is marked, or any credited artist is. */
 function notForMeTest(songIds, artistNames) {
   const songs = new Set(songIds);
-  const artists = new Set(artistNames.flatMap(artistKeys));
-  return (record) => songs.has(record.songId) || (artists.size > 0 && artistKeys(record.artist).some((key) => artists.has(key)));
+  const artists = new Set(artistNames.map(artistKey).filter(Boolean));
+  return (record) => songs.has(record.songId) || (artists.size > 0 && songArtistCredits(record).some((credit) => artists.has(artistKey(credit))));
 }
 /** Songs and artists marked "not for me" are never recommended. */
 function notForMe(database) {
@@ -132,4 +153,4 @@ function notForMe(database) {
 }
 
 module.exports = { DAY_MS, AUDIO_WEIGHT, GENRE_WEIGHT, dot, normalize, genreKey, genreTags, genreTokens, genreSimilarity,
-  libraryMean, centered, classifyPlay, listeningStats, allTimeListeningCounts, skipRate, artistCredits, artistKeys, notForMeTest, notForMe };
+  libraryMean, centered, classifyPlay, listeningStats, allTimeListeningCounts, skipRate, artistCredits, artistKeys, songArtistCredits, notForMeTest, notForMe };

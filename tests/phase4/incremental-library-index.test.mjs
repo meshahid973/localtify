@@ -177,3 +177,32 @@ test("song lookups reuse the indexed snapshot without returning stale tracks", (
   reconcileLibraryIndex(duplicate);
   assert.equal(lookupLibrarySong(duplicate, "a"), a);
 });
+
+test("artist facets follow guests named in a song title", () => {
+  const a = song("a");
+  const first = reconcileLibraryIndex([a]);
+  assert.equal(first.artistCount, 1);
+  const guested = reconcileLibraryIndex([{ ...a, title: "Song a (feat. Guest)" }], first);
+  assert.equal(guested.artistCount, 2, "a guest added in the title is counted");
+  const removed = reconcileLibraryIndex([{ ...a, title: "Song a" }], guested);
+  assert.equal(removed.artistCount, 1, "and uncounted when the title drops it");
+});
+
+
+test("library indexing keeps bands intact and updates explicit guest counts without stale snapshots", () => {
+  const entry={...song("a","Aly & AJ"),title:"Track"};
+  const original=reconcileLibraryIndex([entry]);
+  assert.deepEqual([...original.artistOccurrences],[["aly & aj",1]]);
+  const edited=patchLibrarySong([entry],"a",{title:"Track (feat. Singer)"});
+  const next=reconcileLibraryIndex(edited,original);
+  assert.deepEqual([...next.artistOccurrences].sort(),[["aly & aj",1],["singer",1]]);
+  assert.deepEqual([...original.artistOccurrences],[["aly & aj",1]]);
+});
+
+test("changed structured credits update artist facets even when their display label stays the same", () => {
+  const entry = {...song("a"), artist:"A & B", artistCredits:[{name:"A"},{name:"B"}]};
+  const first = reconcileLibraryIndex([entry]);
+  const updated = reconcileLibraryIndex([{...entry,artistCredits:[{name:"A & B"}]}],first);
+  assert.deepEqual([...first.artistOccurrences].sort(),[["a",1],["b",1]]);
+  assert.deepEqual([...updated.artistOccurrences],[["a & b",1]]);
+});

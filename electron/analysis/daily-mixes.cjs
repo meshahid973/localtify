@@ -225,7 +225,7 @@ function recentAppearances(database, day, cached) {
 async function getDailyMixes(database, request, { statFile = fs.promises.stat, now = new Date() } = {}) {
   const { refresh } = validateDailyMixRequest(request);
   const day = localDay(now);
-  const records = database.prepare(`SELECT s.artist, s.genre, s.liked, s.playCount, s.filePath AS currentFilePath, a.*
+  const records = database.prepare(`SELECT s.artist, s.title, s.genre, s.liked, s.playCount, s.filePath AS currentFilePath, a.*
     FROM song_analysis a JOIN songs s ON s.id = a.songId
     WHERE a.status = 'ready' AND a.modelId = ? AND a.analyzerVersion = ? AND a.filePath = s.filePath
     ORDER BY a.songId`).all(MODEL.id, ANALYZER_VERSION);

@@ -6,12 +6,13 @@ import { prettyMeta, prettyTitle } from "../search";
 import { formatTime } from "../../shared/utils/format";
 import type { SimilarSongsResult } from "./analysis.types";
 import type { SimilarSeed } from "./similarSeed";
-import PlaylistCoverCollage from "../playlists/components/PlaylistCoverCollage";
+import { MixCoverArtwork } from "../covers/MixCoverArtwork";
 import "./similar-songs.css";
 
 export type SimilarSongsDialogProps = {
   seed: SimilarSeed | null;
   songsById: Map<string, Song>;
+  albumIds?: ReadonlyMap<string, string>;
   currentId: string;
   returnFocusTo?: HTMLElement | null;
   onClose: () => void;
@@ -35,7 +36,7 @@ const groupMessages: Partial<typeof seedMessages> = {
   "seed-unanalyzed": "None of these songs have a current audio profile yet. Analyze your library, then try again."
 };
 
-export default function SimilarSongsDialog({ seed, songsById, currentId, returnFocusTo, onClose, openAnalysisSettings,
+export default function SimilarSongsDialog({ seed, songsById, albumIds, currentId, returnFocusTo, onClose, openAnalysisSettings,
   selectSong, queueSong, playSongs, queueSongs }: SimilarSongsDialogProps) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
@@ -102,7 +103,7 @@ export default function SimilarSongsDialog({ seed, songsById, currentId, returnF
     <section className="similarSongsContent">
       <header className="similarSongsHeader">
         {seed.kind === "song" ? <Cover song={seed.song} className="similarSongsSeedCover" />
-          : <PlaylistCoverCollage songs={seed.songs} className="playlistCoverCollage similarSongsSeedCover" />}
+          : <MixCoverArtwork songs={seed.songs} albumIds={albumIds} className="similarSongsSeedCover" />}
         <div className="similarSongsHeading"><p className="similarSongsEyebrow">From your library</p>
           <h2 id="similar-songs-title">{seed.kind === "song" ? "Similar songs" : seed.title}</h2>
           <p className="similarSongsSeedTitle">{seed.kind === "song" ? `${prettyTitle(seed.song.title)} · ${prettyMeta(seed.song.artist)}` : seed.label}</p></div>

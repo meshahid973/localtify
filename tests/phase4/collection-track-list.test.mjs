@@ -27,7 +27,7 @@ function fixture(count){
   '../../shared/utils/format':{formatTime:()=> '2:00'},
   '../search/search.utils':{prettyTitle:String,prettyMeta:String},
   '../library/TrackMetadata':{TrackMetadata:()=>null},
-  '../artists/artistCredits':{splitArtistCredits:()=>['Artist']},
+  '../artists/artistCredits':{songArtistCredits:()=>['Artist']},
   '../shell/appActions':{useAppActions:()=>({nav:{openArtistPage:name=>calls.push(['artist',name])},openSongMenu:(e,song)=>calls.push(['menu',song.id])})}
  };
  const exports={};runInNewContext(output,{exports,require:n=>dependencies[n]??require(n)});

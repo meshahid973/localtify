@@ -515,8 +515,6 @@ button:disabled{
   user-select: none;
   -webkit-user-drag: none;
   transform: translateZ(0);
-  transition: transform 180ms cubic-bezier(0.2, 0.8, 0.2, 1),
-    filter 180ms ease;
 }
 
 .coverAura > span{

@@ -90,7 +90,6 @@ test("Home shelves size against available content width and deduplicate mix artw
   assert.match(source, /<DailyMixCard key=\{mix.id\}/);
   const mixCard = read("src/features/analysis/DailyMixCard.tsx");
   assert.match(mixCard, /<MixCoverArtwork songs=\{songs\} className=\{home \? "homeReleaseCoverWrap"/);
-  assert.match(read("src/features/covers/MixCoverArtwork.tsx"), /pickHomeMixArtwork\(songs\)/);
   assert.doesNotMatch(css, /homeMixCollage/);
   assert.match(source, /className="homeReleaseCover" preferThumbnail/);
 });

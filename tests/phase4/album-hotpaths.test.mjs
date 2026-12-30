@@ -16,7 +16,14 @@ const dependencies = {
   "../../shared/storage/localStorage": { makeLocalId: () => "test" },
   "../search/search.utils": { prettyTitle, prettyMeta: (s) => s },
   "../covers/Cover": { getCardCoverUrl: () => "" },
-  "../covers/cover.ambient": { getRendererSafeImageUrl: (s) => s || "" }
+  "../covers/cover.ambient": { getRendererSafeImageUrl: (s) => s || "" },
+  "../artists/artistCredits": (() => {
+    const credits = {};
+    runInNewContext(ts.transpileModule(read("src/features/artists/artistCredits.ts"), {
+      compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 }
+    }).outputText, { exports: credits });
+    return credits;
+  })()
 };
 runInNewContext(outputText, {
   exports,
@@ -166,6 +173,89 @@ test("album edit preserves missing IDs and ignores stale cover picks", () => {
   assert.match(controller, /function deleteEditingManualAlbum\(\)/);
 });
 
+test("guest credits keep album tracks on one album by the lead artist", () => {
+  const tracks = [
+    song(1, { album: "Wallsocket", artist: "underscores", filePath: "/music/ws/01.flac" }),
+    song(2, { album: "Wallsocket", artist: "underscores feat. gabby start", filePath: "/music/ws/02.flac" }),
+    song(3, { album: "Wallsocket", artist: "underscores feat. henhouse!", filePath: "/music/ws/03.flac" })
+  ];
+  const albums = exports.buildLocalAlbumEntries(tracks);
+  assert.equal(albums.length, 1);
+  assert.equal(albums[0].albumArtist, "underscores");
+  assert.equal(albums[0].trackCount, 3);
+});
+
+test("one duet or untagged track does not turn an artist's album into Various Artists", () => {
+  const dir = "/music/Kim Petras/Feed the Beast/";
+  const tracks = [
+    ...Array.from({ length: 12 }, (_, i) => song(100 + i, { album: "Feed the Beast", artist: "Kim Petras", filePath: dir + i + ".mp3" })),
+    song(120, { album: "Feed the Beast", artist: "Kim Petras with Nicki Minaj", filePath: dir + "a.mp3" }),
+    song(121, { album: "Feed the Beast", artist: "Sam Smith & Kim Petras", filePath: dir + "b.mp3" }),
+    song(122, { album: "Feed the Beast", artist: "unknown artist", filePath: dir + "c.mp3" })
+  ];
+  const albums = exports.buildLocalAlbumEntries(tracks);
+  assert.equal(albums.length, 1);
+  assert.equal(albums[0].albumArtist, "Kim Petras");
+  assert.equal(albums[0].trackCount, 15);
+
+  const madvillainy = exports.buildLocalAlbumEntries([
+    ...Array.from({ length: 5 }, (_, i) => song(200 + i, { album: "Madvillainy", artist: i ? "Madvillain" : "Madvillain feat. MED", filePath: "/music/mv/" + i + ".mp3" })),
+    song(210, { album: "Madvillainy", artist: "Madlib & MF DOOM", filePath: "/music/mv/x.mp3" })
+  ]);
+  assert.deepEqual(Array.from(madvillainy, (album) => album.albumArtist), ["Madvillain"]);
+});
+
+test("a real compilation with no main artist stays Various Artists", () => {
+  const artists = ["Artist A", "Artist B", "Artist C feat. Artist A", "Artist D", "Artist E"];
+  const albums = exports.buildLocalAlbumEntries(artists.map((artist, i) =>
+    song(300 + i, { album: "Soundtrack", artist, filePath: "/music/Soundtrack/" + i + ".mp3" })));
+  assert.equal(albums.length, 1);
+  assert.equal(albums[0].albumArtist, "Various Artists");
+});
+
+
+test("ambiguous band names neither credit phantom performers nor collapse same-title albums", () => {
+  const tracks=[
+    song(1,{album:"Shared title",artist:"Aly & AJ",filePath:"/music/duo/01.flac"}),
+    song(2,{album:"Shared title",artist:"Aly & AJ feat. Guest",filePath:"/music/duo/02.flac"}),
+    song(3,{album:"Shared title",artist:"Aly",filePath:"/music/solo/01.flac"}),
+    song(4,{album:"Shared title",artist:"Aly & AJ",albumArtist:"Aly & AJ",filePath:"/music/duo/03.flac"})
+  ];
+  const list=exports.buildLocalAlbumEntries(tracks);
+  assert.equal(list.length,2);
+  assert.deepEqual(ids(list.find(a=>a.albumArtist==="Aly & AJ").songs),["1","2","4"]);
+  assert.deepEqual(ids(list.find(a=>a.albumArtist==="Aly").songs),["3"]);
+});
+
+test("explicit album artist anchors partly tagged tracks in a dedicated release without rewriting credits", () => {
+  const title = "A Soundtrack";
+  const songs = [
+    song(1,{album:title, artist:"Singer A", albumArtist:"Various Artists", disc:2, track:1, filePath:"/music/A Soundtrack/CD2/01.flac"}),
+    song(2,{album:title, artist:"Verified guest", disc:1, track:2, filePath:"/music/A Soundtrack/CD1/02.flac"}),
+    song(3,{album:title, artist:"Singer C", disc:1, track:1, filePath:"/music/A Soundtrack/CD1/01.flac"}),
+    song(4,{album:title, artist:"Singer Z", albumArtist:"Various Artists", disc:1, track:1, filePath:"/other/A Soundtrack/01.flac"})
+  ];
+  const snapshot = structuredClone(songs);
+  const albums = exports.buildLocalAlbumEntries(songs);
+  assert.equal(albums.length,2);
+  assert.deepEqual(ids(albums.find(album=>album.trackCount===3).songs),["3","2","1"]);
+  assert.deepEqual(songs,snapshot);
+});
+
+test("same-title neighbors in a general folder or contradictory tagged releases cannot inherit an album artist", () => {
+  const album = "Shared title";
+  const a = song(1,{album,artist:"A",albumArtist:"A",year:"1999",filePath:"/downloads/one.flac"});
+  const guest = song(2,{album,artist:"Independent guest",filePath:"/downloads/two.flac"});
+  assert.equal(exports.buildLocalAlbumEntries([a,guest]).length,2);
+  const anchored = {...a,filePath:"/music/Shared title/one.flac"};
+  const b = song(3,{album,artist:"B",albumArtist:"B",year:"1999",filePath:"/music/Shared title/two.flac"});
+  assert.equal(exports.buildLocalAlbumEntries([anchored,b,{...guest,filePath:"/music/Shared title/guest.flac"}]).length,3);
+  const anotherEdition = {...guest,year:"2011",filePath:"/music/Shared title/guest.flac"};
+  assert.equal(exports.buildLocalAlbumEntries([anchored,anotherEdition]).length,2);
+  const names = exports.buildLocalAlbumEntries([a,{...a,id:"4",albumArtist:"A&B"},{...a,id:"5",albumArtist:"A and B"}]);
+  assert.equal(new Set(names.map(group=>group.id)).size,3);
+});
+
 test("multi-disc compilation uses tagged album artist, disc and track independent of names or import order", () => {
   const track = (id, disc, track, artist, albumArtist) => song(id, { title:"Unnumbered "+id, filePath:"/music/Anthology/CD"+disc+"/Unnumbered "+id+".flac", album:"Anthology", artist, albumArtist, disc, track });
   const inputs=[track(4,2,2,"Fourth","The Ensemble"),track(2,1,2,"Second","The Ensemble"),track(3,2,1,"Third","The Ensemble"),track(1,1,1,"First","The Ensemble")];
@@ -176,4 +266,17 @@ test("multi-disc compilation uses tagged album artist, disc and track independen
   assert.equal(exports.buildLocalAlbumEntries([inputs[1],inputs[2],other]).length,2);
   const untagged=track(6,2,1,"Separate credit",null);
   assert.equal(exports.buildLocalAlbumEntries([inputs[1],inputs[2],untagged]).length,2,"unrelated unknown credits are not attributed to a nearby tagged album");
+});
+
+test("tagged editions in different folders stay separate without splitting an undated disc", () => {
+  const track = (id, folder, year) => song(id, {
+    album:"Live", albumArtist:"Artist", artist:"Artist", year, filePath:"/music/"+folder+"/"+id+".flac"
+  });
+  const tracks = [track(1,"1984/CD1","1984"),track(2,"1984/CD2",null),track(3,"2024","2024")];
+  const albums = exports.buildLocalAlbumEntries(tracks);
+  assert.equal(albums.length, 2);
+  assert.deepEqual(ids(albums.find(a => a.year === "1984").songs), ["1","2"]);
+  assert.deepEqual(ids(albums.find(a => a.year === "2024").songs), ["3"]);
+  const sameRelease = exports.buildLocalAlbumEntries([tracks[0], track(4,"elsewhere","1984")]);
+  assert.equal(sameRelease.length, 1);
 });

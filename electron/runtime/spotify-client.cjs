@@ -3,7 +3,7 @@ const https = require("node:https");
 const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
-const { bestSpotifyImage, parseSpotifyUrl, shapeSpotifyTrack, decodeHtmlEntities, uniqSpotifyIds } = require("./spotify-normalize.cjs");
+const { parseSpotifyUrl, shapeSpotifyTrack, decodeHtmlEntities, uniqSpotifyIds } = require("./spotify-normalize.cjs");
 
 const SPOTIFY_BROWSER_UA = process.platform === "win32"
   ? "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
@@ -481,7 +481,7 @@ function createSpotifyClient({app, BrowserWindow, safeStorage, getWindow}) {
         while (next) {
           const page = await spotifyApiGet(next);
           for (const track of page.items || []) {
-            const shaped = shapeSpotifyTrack(track, album.name || "", bestSpotifyImage(album.images));
+            const shaped = shapeSpotifyTrack(track, album);
             if (shaped) tracks.push(shaped);
           }
           next = page.next || null;
@@ -494,7 +494,7 @@ function createSpotifyClient({app, BrowserWindow, safeStorage, getWindow}) {
         const tracks = [];
         let offset = 0;
         while (true) {
-          const page = await spotifyApiGet(`/playlists/${id}/tracks?limit=100&offset=${offset}&fields=items(track(id,name,artists,album(name,images(url,width,height)),duration_ms,is_local,external_urls,external_ids(isrc))),next`);
+          const page = await spotifyApiGet(`/playlists/${id}/tracks?limit=100&offset=${offset}&fields=items(track(id,name,artists,album(name,album_type,artists(name),images(url,width,height)),duration_ms,is_local,external_urls,external_ids(isrc))),next`);
           const items = page.items || [];
           for (const item of items) {
             const track = item?.track;

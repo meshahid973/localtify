@@ -13,6 +13,8 @@ export type Song = {
   url: string;
   fileExists?: boolean;
   coverPath?: string | null;
+  coverSource?: string | null;
+  usesFallbackCover?: boolean;
   coverUrl?: string | null;
   coverThumbUrl?: string | null;
   coverThumbnailUrl?: string | null;

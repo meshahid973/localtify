@@ -2,7 +2,7 @@
 
 // Discover: music from outside your library, picked from what Last.fm says is similar to what you own and play.
 // Artists you already have and artists marked "not for me" are left out; songs you already have are left out.
-const { artistCredits, notForMeTest } = require("../analysis/listening-signals.cjs");
+const { songArtistCredits, notForMeTest } = require("../analysis/listening-signals.cjs");
 const { enrichCatalogTrack } = require("./artwork.cjs");
 const { safeDisplayCover } = require("../runtime/remote-cover.cjs");
 const { recordingKey, selectedYouTubeId, musicBrainzRecordingUrl } = require("./track-identity.cjs");
@@ -57,7 +57,7 @@ function ownershipIndex() {
   function owns(track, artist = track.artist) {
     const recording = recordingIds(track);
     if (recording.some(id => ids.has(id))) return true;
-    const name = trackKey(artistCredits(artist)[0], track.title);
+    const name = trackKey(songArtistCredits({...track, artist})[0], track.title);
     if (ownedTracks.has(name)) return true;
     // Text is still useful when no comparable provider identifiers exist.
     const matches = tagged.get(name);
@@ -69,7 +69,7 @@ function ownershipIndex() {
 function libraryOwnership(songs) {
   const index = ownershipIndex();
   for (const song of songs) {
-    const credits = artistCredits(song.artist);
+    const credits = songArtistCredits(song);
     if (credits.length) index.add(song, credits);
   }
   return index;
@@ -79,13 +79,13 @@ function libraryTaste(songs, hidden, now = Date.now()) {
   const artists = new Map();
   const ownership = ownershipIndex();
   for (const song of songs) {
-    const credits = artistCredits(song.artist);
+    const credits = songArtistCredits(song);
     if (!credits.length) continue;
     ownership.add(song, credits);
     const recent = now - (Date.parse(song.lastPlayed || "") || 0) < 30 * DAY_MS;
     const weight = .1 + Math.log1p(Number(song.playCount) || 0) + (song.liked ? 1.5 : 0) + (recent ? .5 : 0);
     credits.forEach((name, index) => {
-      if (key(name) === "unknown artist" || hidden({ artist: name })) return;
+      if (key(name) === "unknown artist" || hidden({ artistCredits:[name] })) return;
       const entry = artists.get(key(name)) || { name, weight: 0 };
       // The lead artist carries the song; featured artists count for less.
       entry.weight += index === 0 ? weight : weight / 2;
@@ -151,7 +151,7 @@ async function discover({ songs, taste: preparedTaste, onDegraded = () => {}, hi
   taste.seeds.forEach((seed, index) => {
     for (const candidate of similar[index]) {
       const id = key(candidate.name);
-      if (taste.ownedArtists.has(id) || hidden({ artist: candidate.name })) continue;
+      if (taste.ownedArtists.has(id) || hidden({ artistCredits:[candidate.name] })) continue;
       const entry = artists.get(id) || { name: candidate.name, url: candidate.url, score: 0, reasons: [] };
       addReason(entry, seed.name, seed.weight * candidate.match);
       artists.set(id, entry);
@@ -162,7 +162,7 @@ async function discover({ songs, taste: preparedTaste, onDegraded = () => {}, hi
   const topTracks=new Array(Math.min(rankedArtists.length,TOP_TRACK_ARTISTS));
   const favouriteTracks=new Array(favourites.length);
   const completedArtists=new Set(),enrichedArtists=new Set();
-  const filter=(list,name)=>list.filter(track=>!hidden({artist:track.artist||name})&&!taste.owns(track,track.artist||name)).map(track=>({...track,artist:track.artist||name}));
+  const filter=(list,name)=>list.filter(track=>!hidden({...track,artist:track.artist||name})&&!taste.owns(track,track.artist||name)).map(track=>({...track,artist:track.artist||name}));
   const snapshot=(partial=false,raw=false)=>({
     status:"ready",generatedAt:now,seeds:taste.seeds.map(seed=>seed.name),
     artists:rankedArtists.flatMap((artist,index)=>partial&&!(raw?completedArtists:enrichedArtists).has(index)?[]:[{
@@ -244,11 +244,11 @@ function withoutOwned(result, { songs, ownership, hiddenArtists = [] }) {
   if (result?.status !== "ready") return result;
   const hidden = notForMeTest([], hiddenArtists);
   const { ownedArtists, owns } = ownership || libraryOwnership(songs);
-  const keep = (artist) => !ownedArtists.has(key(artist)) && !hidden({ artist });
+  const keep = (artist) => !ownedArtists.has(key(artist)) && !hidden({ artistCredits:[artist] });
   return { ...result,
     artists: result.artists.filter((artist) => keep(artist.name))
-      .map((artist) => ({ ...artist, topTracks: artist.topTracks.filter((track) => !hidden({ artist: track.artist || artist.name }) && !owns(track, track.artist || artist.name)) })),
-    tracks: result.tracks.filter((track) => !owns(track) && !hidden({ artist: track.artist })) };
+      .map((artist) => ({ ...artist, topTracks: artist.topTracks.filter((track) => !hidden({ ...track, artist: track.artist || artist.name }) && !owns(track, track.artist || artist.name)) })),
+    tracks: result.tracks.filter((track) => !owns(track) && !hidden(track)) };
 }
 
 // Refresh may leave the same exact recommendation without a catalog match.

@@ -6,7 +6,7 @@ import { Cover } from "../covers/Cover";
 import { formatTime } from "../../shared/utils/format";
 import { prettyMeta } from "../search/search.utils";
 import { TrackMetadata } from "../library/TrackMetadata";
-import { splitArtistCredits } from "../artists/artistCredits";
+import { songArtistCredits } from "../artists/artistCredits";
 import { useAppActions } from "../shell/appActions";
 import type { Song } from "../library/song.types";
 
@@ -19,16 +19,13 @@ export type TrackListProps = {
   toggleLike: (songId: string) => unknown;
   openPlaylistPicker: (song: Song) => unknown;
   showCover?: boolean;
-  /** Artist page: its own name is not repeated as a link on every row. */
-  hideArtist?: string;
 };
 
 /**
  * Songs on a collection page. Clicking a row plays from it; right-click opens the song menu.
  */
-export default function TrackList({ songs, currentId, isPlaying, playFrom, toggleLike, openPlaylistPicker, showCover = true, hideArtist }: TrackListProps) {
+export default function TrackList({ songs, currentId, isPlaying, playFrom, toggleLike, openPlaylistPicker, showCover = true }: TrackListProps) {
   const { nav, openSongMenu } = useAppActions();
-  const hidden = hideArtist?.toLocaleLowerCase();
   const windowed = songs.length > 80;
   const getItemKey = useCallback((index: number) => songs[index].id, [songs]);
   const { listRef, virtualizer, scrollMargin } = usePageVirtualizer<HTMLDivElement>({
@@ -40,8 +37,8 @@ export default function TrackList({ songs, currentId, isPlaying, playFrom, toggl
   const renderRow = (song: Song, index: number) => {
     const active = song.id === currentId;
     const missing = song.fileExists === false;
-    const credits = splitArtistCredits(song.artist);
-    const shown = hidden && credits.length > 1 ? credits.filter((name) => name.toLocaleLowerCase() !== hidden) : credits;
+    // Always the full credit, lead first: on an artist page, dropping that artist left collabs looking like someone else's song.
+    const shown = songArtistCredits(song);
     return (
       <TrackRow key={song.id} song={song} active={active} playing={isPlaying} role="listitem" aria-posinset={index + 1} aria-setsize={songs.length} aria-current={active ? "true" : undefined} className={`trackRow ${missing ? "missing" : ""}`}
         title={missing ? "Local audio file missing" : undefined}

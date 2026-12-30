@@ -583,6 +583,7 @@ export function useDownloadsRuntime({ ready, songs, setStatusText, setPlayerErro
           title: t.title,
           artist: t.artist,
           albumName: t.albumName,
+          albumArtist: t.albumArtist,
           coverUrl: t.coverUrl || (t as any).spotifyCoverUrl || (t as any).albumCoverUrl || "",
           spotifyUrl: (t as any).spotifyUrl || "",
           isrc: (t as any).isrc || "",

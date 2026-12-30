@@ -17,7 +17,7 @@ const METADATA_TTL = 30 * 86400000;
 
 function validMetadataSnapshot(value) {
   if (!value || value.ok !== true || value.source !== "music-metadata" || value.error) return false;
-  const strings = ["filePath","title","artist","album","albumArtist","genre","year","embeddedCoverPath","durationSource","coverSource","source","error"];
+  const strings = ["filePath","title","artist","taggedArtist","album","albumArtist","genre","year","embeddedCoverPath","durationSource","coverSource","source","error"];
   if (!strings.every(key => typeof value[key] === "string" && value[key].length <= 8192)) return false;
   if (!["duration","durationMs","track","disc"].every(key => Number.isFinite(value[key]) && value[key] >= 0)) return false;
   if (typeof value.hasEmbeddedCover !== "boolean") return false;
@@ -232,6 +232,7 @@ async function readLocalAudioMetadataUncached(filePath, options = {}) {
     filePath: target,
     title: fallback.title,
     artist: fallback.artist,
+    taggedArtist: "",
     album: fallback.album,
     albumArtist: "",
     genre: "",
@@ -267,10 +268,11 @@ async function readLocalAudioMetadataUncached(filePath, options = {}) {
       const format = parsed?.format || {};
 
       output.title = cleanText(common.title, output.title);
-      output.artist = cleanText(
+      output.taggedArtist = cleanText(
         common.artist || (Array.isArray(common.artists) ? common.artists.filter(Boolean).join(", ") : ""),
-        output.artist
+        ""
       );
+      output.artist = output.taggedArtist || output.artist;
       output.album = cleanText(common.album, output.album);
       output.albumArtist = cleanText(common.albumartist, "");
       output.genre = [...new Map(

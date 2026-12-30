@@ -111,7 +111,7 @@ function sampleSeeds(ids) {
 }
 
 async function loadSeeds(database, ids, statFile) {
-  const query = database.prepare(`SELECT s.id AS songId, s.filePath AS currentFilePath, s.genre, s.artist, a.* FROM songs s
+  const query = database.prepare(`SELECT s.id AS songId, s.filePath AS currentFilePath, s.genre, s.artist, s.title, a.* FROM songs s
     LEFT JOIN song_analysis a ON a.songId = s.id WHERE s.id = ?`);
   const seeds = []; let missing = 0; let found = 0;
   for (const id of ids) {
@@ -157,7 +157,7 @@ async function findSimilarSongs(database, payload, { statFile = fs.promises.stat
   const top = Math.min(3, seeds.length);
 
   const candidateRecords = database.prepare(`
-    SELECT s.filePath AS currentFilePath, s.genre, s.artist, a.* FROM song_analysis a JOIN songs s ON s.id = a.songId
+    SELECT s.filePath AS currentFilePath, s.genre, s.artist, s.title, a.* FROM song_analysis a JOIN songs s ON s.id = a.songId
     WHERE a.status = 'ready' AND a.modelId = ? AND a.analyzerVersion = ? AND a.filePath = s.filePath
   `).all(MODEL.id, ANALYZER_VERSION);
   const decodedVectors = decodeAudioVectors(candidateRecords.map((record) => record.vector), MODEL.dimensions, readNormalizedVector);

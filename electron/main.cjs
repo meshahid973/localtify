@@ -2,6 +2,7 @@ const { registerMediaConversionIpc } = require("./ipc/media-conversion.cjs");
 const { registerDownloadsIpc } = require("./ipc/downloads.cjs");
 const { registerCoverIpc } = require("./ipc/covers.cjs");
 const { filePathKey } = require("./runtime/path-identity.cjs");
+const { newImportSongs } = require("./runtime/download-imports.cjs");
 const { app, powerMonitor, BrowserWindow, dialog, ipcMain, shell, session, Menu, Tray, nativeImage, globalShortcut, screen, protocol, net, safeStorage } = require("electron");
 const { createIpcRouter } = require("./ipc/router.cjs");
 const { registerAnalysisIpc, preserveExperimentalSettings } = require("./ipc/analysis.cjs");
@@ -920,8 +921,9 @@ async function handleAlbumFolderImport(event, payload = {}) {
     existingPaths.add(fileKey);
   }
 
-  const insertedCount = importedSongs.length ? insertSongs(importedSongs) : 0;
   clearFileInfoCache();
+  const pendingSongs = importedSongs.length ? newImportSongs(importedSongs, getSongs(), filePath => !isDownloadFileInProgress(filePath) && fileExists(filePath)) : [];
+  const insertedCount = pendingSongs.length ? insertSongs(pendingSongs) : 0;
   const rawSongs = getSongs();
   const songById = new Map(rawSongs.map((song) => [song.id, song]));
   const songByPath = new Map(rawSongs.map((song) => [filePathKey(String(song.filePath || "")), song]));
@@ -1404,7 +1406,7 @@ app.whenReady().then(async () => {
 
   registerDownloadsIpc(ipcRouter, {
     dialog, shell, getWindow: () => mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined,
-    getDownloadDirectory, getPixelArtFiles, getSongs, insertSongs, patchSong, fileExists, isAudioFile,
+    getDownloadDirectory, getPixelArtFiles, getSongs, insertSongs, fileExists, isAudioFile,
     makeSongFromFile, makeSongFromFileWithExactSpotifyTrack, importNewAudioFilesFromDirectory,
     clearFileInfoCache, listSongsShaped
   });

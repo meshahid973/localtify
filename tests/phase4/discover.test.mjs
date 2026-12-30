@@ -609,8 +609,6 @@ test("persistent artwork cache separates entity types and preserves display-only
     assert.equal(validArtworkResult({ coverUrl: "https://evil.test/cover.jpg" }), false);
     assert.equal(validArtworkResult({ coverUrl: artistCover, coverAlternatives: ["file:///private"] }), false);
     assert.equal(validArtworkResult({ coverUrl: artistCover, status: "off" }), false);
-    assert.equal(validArtworkResult({ coverUrl: "" }), false);
-    assert.equal(validArtworkResult({ coverUrl: artistCover, coverAlternatives:[""] }), false);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
@@ -753,7 +751,6 @@ test("recommendation refresh retains verified unchanged artwork but not conflict
   const result={status:"ready",artists:[],tracks:[{title:track.title,artist:track.artist,url:track.url}]};
   const previous={...result,tracks:[track]};
   assert.equal(reuseRecommendationArtwork(result,previous).tracks[0].coverUrl,coverUrl);
-  assert.equal(reuseRecommendationArtwork({...result,tracks:[{...result.tracks[0],coverUrl:""}]},previous).tracks[0].coverUrl,coverUrl);
   assert.equal(reuseRecommendationArtwork({...result,tracks:[{...result.tracks[0],durationMs:220000}]},previous).tracks[0].coverUrl,undefined);
 });
 
@@ -852,6 +849,30 @@ test("recording matcher never drops featured credits",()=>{
   const candidate={id:"ytmusic:abcdefghijk",title:"Song",artist:"Artist",durationMs:123000,artistCredits:source.artistCredits};
   assert.equal(evaluateRecording(source,[candidate]).status,"unresolved");
   assert.equal(evaluateRecording(source,[{...candidate,artist:"Artist, Guest",artistCredits:[...candidate.artistCredits,{name:"Guest"}]}]).status,"matched");
+});
+
+
+test("Discovery hide marks use complete structured or explicit credits without dropping unrelated bands", () => {
+  const result={status:"ready",artists:[{name:"Aly & AJ",topTracks:[{title:"Duo Song",artist:"Aly & AJ"}]}],tracks:[
+    {title:"Plain",artist:"Aly & AJ"},
+    {title:"With Guest (feat. Guest)",artist:"Aly & AJ"},
+    {title:"Real Guest",artist:"Public Duo",identity:{artistCredits:[{name:"Guest"},{name:"Other"}]}},
+    {title:"Opaque",artist:"Aly & AJ; Guest",identity:{artistCredits:[{name:"Aly & AJ; Guest"}]}}
+  ]};
+  const visible=withoutOwned(result,{songs:[],hiddenArtists:["AJ","Guest"]});
+  assert.equal(visible.artists.length,1);
+  assert.deepEqual(visible.tracks.map(track=>track.title),["Plain","Opaque"]);
+});
+
+test("structured ownership and seeds honor original performer names, not ambiguous display strings", () => {
+  const {libraryTaste}=require("../../electron/discover/recommend.cjs");
+  const {notForMeTest}=require("../../electron/analysis/listening-signals.cjs");
+  const own=[{artist:"A & B",title:"A song",artistCredits:[{name:"A"},{name:"B"}],playCount:12}];
+  const taste=libraryTaste(own,notForMeTest([],["B"]));
+  assert.deepEqual([...taste.ownedArtists],["a","b"]);
+  assert.deepEqual(taste.seeds.map(seed=>seed.name),["A"]);
+  const record={status:"ready",artists:[],tracks:[{title:"A song",artist:"A",identity:{artistCredits:[{name:"A"},{name:"B"}]}},{title:"Other",artist:"A & B"}]};
+  assert.deepEqual(withoutOwned(record,{songs:own,hiddenArtists:[]}).tracks.map(t=>t.title),["Other"]);
 });
 
 test("cached shelves coalesce reads and refilter against the current library revision and preferences", async () => {

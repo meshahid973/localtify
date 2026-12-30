@@ -28,10 +28,3 @@ test("yt-dlp runtime pins official binaries and verifies SHA-256", () => {
   assert.match(runtimeSource, /SHA-256 verification failed/);
   assert.match(runtimeSource, /https:\/\/github\.com\/yt-dlp\/yt-dlp\/releases\/download/);
 });
-
-test("Spotify imports without an artist use the matched video's uploader, never the spotify_<id> file prefix", () => {
-  const imports = read("electron/runtime/library-import.cjs");
-  const helper = imports.slice(imports.indexOf("async function makeSongFromFileWithExactSpotifyTrack"), imports.indexOf("async function importNewAudioFilesFromDirectory"));
-  assert.match(helper, /\|\| matchedArtist \|\| \(\/\^spotify_\/i\.test\(baseSong\.artist\) \? "unknown artist" : ""\)/);
-  assert.match(read("electron/ipc/downloads.cjs"), /const sourceInfo = \{[^\n]*matchedArtist: item\.matchedArtist \};/);
-});

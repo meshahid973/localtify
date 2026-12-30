@@ -50,3 +50,22 @@ test("the song menu only offers it while music analysis is on, and radio picks l
   assert.match(app, /notForMe: settings\.experimentalMusicAnalysis \? notForMe : undefined/);
   assert.match(hook, /!radioSongIds\.has\(id\) \|\| !song \|\| !marked\(song\)/);
 });
+
+
+test("artist marks match explicit and structured guests but not fragments of a band name", () => {
+  const saved={songs:[],artists:["AJ","Guest","Real Guest"]};
+  const backend=notForMe({prepare:()=>({get:key=>({value:JSON.stringify(key==="notForMeArtists"?saved.artists:[])})})});
+  const app=marks.notForMeTest(saved);
+  const fixtures=[
+    {id:"duo",artist:"Aly & AJ"},
+    {id:"duo-feature",artist:"Aly & AJ feat. unmarked"},
+    {id:"title-feature",artist:"Aly & AJ",title:"Song (feat. Guest)"},
+    {id:"title-ordinary",artist:"Aly & AJ",title:"Song (with AJ)"},
+    {id:"explicit-feature",artist:"Act featuring Guest"},
+    {id:"structured",artist:"Opaque",identity:{artistCredits:[{name:"Real Guest"}]}},
+    {id:"structured-opaque",artist:"Aly & AJ; Guest",artistCredits:[{name:"Aly & AJ; Guest"}]}
+  ];
+  const expected=["title-feature","explicit-feature","structured"];
+  assert.deepEqual(fixtures.filter(app).map(s=>s.id),expected);
+  assert.deepEqual(fixtures.filter(s=>backend({...s,songId:s.id})).map(s=>s.id),expected);
+});
