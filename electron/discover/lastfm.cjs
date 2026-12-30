@@ -74,10 +74,23 @@ function createLastfmResponseCache({file="",now=Date.now}={}) {
       .filter(([,row])=>Number.isFinite(row?.at)&&row.at<=now()&&valid(row.data)&&Object.keys(row.data).length)
       .sort((a,b)=>a[1].at-b[1].at).map(([key,row])=>[key,{value:row.data,expiresAt:row.at+CACHE_TTL_MS}]):[]});
 }
-function createLastfmClient({ apiKey, cacheFile, fetch = globalThis.fetch, now = Date.now, responseCache=createLastfmResponseCache({file:cacheFile,now}), artwork = false, wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms)) }) {
+function createLastfmClient({ apiKey, cacheFile, fetch = globalThis.fetch, now = Date.now, responseCache=createLastfmResponseCache({file:cacheFile,now}), cooldowns = new Map(), artwork = false, wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms)) }) {
   const pending=new Map();
   const scope=createHash("sha256").update(String(apiKey||"")).digest("hex");
-  let nextSlot = 0, blockedUntil = 0, blockedError = null;
+  let nextSlot = 0, networkBackoff;
+  function checkCooldown() {
+    if (networkBackoff?.until > now()) throw networkBackoff.error;
+    const value = cooldowns.get(scope);
+    if (value && value.until > now()) throw value.error;
+    if (value) cooldowns.delete(scope);
+  }
+  function block(error, delay) {
+    const at = now();
+    for (const [key, value] of cooldowns) if (value.until <= at) cooldowns.delete(key);
+    const until = at + delay;
+    if (!(cooldowns.get(scope)?.until >= until)) cooldowns.set(scope, { until, error });
+    return error;
+  }
 
   async function call(method,params) {
     const key=method+"?"+new URLSearchParams(params);
@@ -98,19 +111,19 @@ function createLastfmClient({ apiKey, cacheFile, fetch = globalThis.fetch, now =
     return task;
   }
   async function request(method, params) {
-    if (artwork && now() < blockedUntil) throw blockedError;
+    checkCooldown();
     const slot = Math.max(now(), nextSlot);
     nextSlot = slot + REQUEST_SPACING_MS;
     if (slot > now()) await wait(slot - now());
-    if (artwork && now() < blockedUntil) throw blockedError;
+    checkCooldown();
     const url = `${API_URL}?${new URLSearchParams({ method, ...params, api_key: apiKey, format: "json", autocorrect: params.autocorrect ?? "1" })}`;
     let response;
     try {
       response = await fetch(url, { headers: { "User-Agent": "localtify" }, redirect: "error", credentials: "omit", signal: AbortSignal.timeout(TIMEOUT_MS) });
     } catch {
-      blockedError = new LastfmError("Couldn't reach Last.fm. Check your connection and try again.", "network");
-      blockedUntil = Math.max(blockedUntil, now()+15000);
-      throw blockedError;
+      const error = new LastfmError("Couldn't reach Last.fm. Check your connection and try again.", "network");
+      if (artwork) networkBackoff = { error, until: now()+15000 };
+      throw error;
     }
     let body = null;
     try {
@@ -133,22 +146,25 @@ function createLastfmClient({ apiKey, cacheFile, fetch = globalThis.fetch, now =
         }finally{reader.releaseLock();}
       } else body = await response.json();
     } catch { /* handled below */ }
+    const cooldown = error => providerCooldown({ status: response.status, code: error.code, retryAfterMs: retryAfterMs(response.headers, now()) });
+    if (response.status === 429) {
+      const error = errorFor(29);
+      throw block(error, cooldown(error));
+    }
     if (body?.error) {
       // "Not found" is a normal answer for obscure artists and songs, so it's cached as empty.
       if (body.error !== 6) {
         const error=errorFor(body.error, body.message);
         if (["bad-key","rate-limited"].includes(error.code) || [11,16].includes(body.error)) {
-          blockedError=error;
-          blockedUntil=error.code==="bad-key"?Infinity:Math.max(blockedUntil,now()+providerCooldown({code:error.code,retryAfterMs:retryAfterMs(response.headers,now())}));
+          block(error, cooldown(error));
         }
         throw error;
       }
       body = {};
     } else if (!response.ok || !body) {
       const error = new LastfmError(`Last.fm answered with HTTP ${response.status}.`, "http");
-      if (response.status === 429 || response.status >= 500 || response.status === 403) {
-        blockedError=error;
-        blockedUntil=Math.max(blockedUntil,now()+providerCooldown({status:response.status,retryAfterMs:retryAfterMs(response.headers,now())}));
+      if (response.status >= 500 || [401, 403].includes(response.status)) {
+        block(error, cooldown(error));
       }
       throw error;
     }

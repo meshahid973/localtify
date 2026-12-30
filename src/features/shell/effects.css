@@ -219,10 +219,6 @@
   padding: clamp(22px, 3vw, 40px) !important;
 }
 
-.app[data-home-layout="compact"] .heroTitle{
-  font-size: clamp(38px, 4.8vw, 76px) !important;
-}
-
 .app[data-home-layout="balanced"] .hero{
   min-height: clamp(300px, 34vh, 430px) !important;
 }
@@ -230,11 +226,6 @@
 .app[data-home-layout="bigHero"] .hero{
   min-height: clamp(420px, 48vh, 610px) !important;
   padding: clamp(44px, 6vw, 88px) !important;
-}
-
-.app[data-home-layout="bigHero"] .heroTitle{
-  font-size: clamp(70px, 7.6vw, 132px) !important;
-  max-width: 16ch !important;
 }
 
 .app[data-home-layout="bigHero"] .heroArtWrap{
@@ -402,8 +393,8 @@
 }
 
 .app[data-platform="linux"] :is(.panel, .modalWrap, .playerBar, .sidebar){
-  backdrop-filter: none !important;
   -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
 }
 
 .app[data-platform="linux"] :is(.panel){
@@ -454,10 +445,8 @@
    Fixes delete/confirm overlays only blurring the content panel while the sidebar/player stay sharp. */
 .app .modalWrap{
   position: fixed !important;
-  inset: 36px 0 0 0 !important;
+  inset: var(--localtify-titlebar-height, 48px) 0 0 !important;
   z-index: 2147482500 !important;
-  width: 100vw !important;
-  height: calc(100vh - 36px) !important;
   display: grid !important;
   place-items: center !important;
   padding: clamp(16px, 2vw, 28px) !important;
@@ -466,47 +455,22 @@
   background:
     radial-gradient(circle at 50% 44%, rgba(var(--accent-rgb), 0.13), transparent 42%),
     rgba(0, 0, 0, 0.64) !important;
-  backdrop-filter: blur(22px) saturate(124%) brightness(0.82) !important;
   -webkit-backdrop-filter: blur(22px) saturate(124%) brightness(0.82) !important;
-}
-
-.app .windowButtons button{
-
-  -webkit-font-smoothing: antialiased !important;
-}
-
-.app .windowButtons button svg{
-
-  transform: translateZ(0) !important;
-}
-
-.app .windowButtons button:hover{
-  color: var(--lt-text) !important;
-}
-
-.app .windowButtons .closeWin:hover{
-  color: var(--lt-on-danger) !important;
-}
-
-/* no glyph UI icons + full app modal overlay.
-   Uses inline SVGs so packaged builds do not depend on font glyph rendering. */
-.app:has(.modalWrap)::before{
-  content: "" !important;
-  position: fixed !important;
-  inset: 36px 0 0 0 !important;
-  z-index: 2147482400 !important;
-  pointer-events: none !important;
-  background:
-    radial-gradient(circle at 50% 45%, rgba(var(--accent-rgb), 0.14), transparent 42%),
-    var(--lt-overlay-scrim) !important;
   backdrop-filter: blur(22px) saturate(124%) brightness(0.82) !important;
-  -webkit-backdrop-filter: blur(22px) saturate(124%) brightness(0.82) !important;
+}
+
+@media (prefers-reduced-transparency: reduce){
+  .app .modalWrap{
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+  }
 }
 
 .app .windowButtons button{
   display: grid !important;
   place-items: center !important;
   min-width: 46px !important;
+  -webkit-font-smoothing: antialiased !important;
   font-size: 0 !important;
   line-height: 0 !important;
   color: var(--lt-muted) !important;
@@ -527,6 +491,7 @@
 .app .windowButtons button svg{
   width: 12px !important;
   height: 12px !important;
+  transform: translateZ(0) !important;
 }
 
 .songIndex .playingBarsIcon{

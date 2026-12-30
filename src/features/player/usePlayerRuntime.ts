@@ -11,7 +11,7 @@ import type { PlaybackUrlResult, Song } from "../library/song.types";
 import type { QueueHistoryItem, RepeatMode } from "./player.types";
 import { QUEUE_HISTORY_STORAGE_KEY, QUEUE_STORAGE_KEY, REPEAT_PLAYLIST_STORAGE_KEY, SHUFFLE_STORAGE_KEY, REPEAT_MODE_STORAGE_KEY } from "../library/library.constants";
 import { clamp } from "../../shared/utils/format";
-import { readRecoveryJournal } from "../../shared/storage/recoveryJournal";
+import { readRecoveryJournal, libraryStorageKey, listeningJournalKey } from "../../shared/storage/recoveryJournal";
 import { readLocalJson, writeLocalJson } from "../../shared/storage/localStorage";
 
 export type UsePlayerRuntimeOptions = {
@@ -24,7 +24,7 @@ export function usePlayerRuntime({ defaultVolume, setAudioElementVolume }: UsePl
   const [playbackTransition] = useState(() => new PlaybackTransitionCoordinator());
   const playbackTransitionRef = useRef(playbackTransition);
   const [statusText, setStatusText] = useState("ready to play");
-  const [listeningRecovery] = useState(() => readRecoveryJournal(() => window.localStorage, "localitfy.pending-listening-events-v1", isListeningJournal));
+  const [listeningRecovery] = useState(() => readRecoveryJournal(() => window.localStorage, libraryStorageKey(listeningJournalKey), isListeningJournal));
   const [listeningWriter] = useState(() => createListeningEventWriter(
     event => window.localitfy.recordPlayEvent(event),
     pending => {
@@ -32,8 +32,8 @@ export function usePlayerRuntime({ defaultVolume, setAudioElementVolume }: UsePl
         if (pending.length) throw new Error("Unreadable listening journal");
         return;
       }
-      if (pending.length) window.localStorage.setItem("localitfy.pending-listening-events-v1", JSON.stringify(pending));
-      else window.localStorage.removeItem("localitfy.pending-listening-events-v1");
+      if (pending.length) window.localStorage.setItem(libraryStorageKey(listeningJournalKey), JSON.stringify(pending));
+      else window.localStorage.removeItem(libraryStorageKey(listeningJournalKey));
     },
     listeningRecovery.value ?? [],
     (durable, saved) => setStatusText(saved ? "Listening history saved, but recovery cleanup failed." :
@@ -141,14 +141,14 @@ export function usePlayerRuntime({ defaultVolume, setAudioElementVolume }: UsePl
   const [playerError, setPlayerError] = useState("");
   const [crossfadePreviewSongId, setCrossfadePreviewSongId] = useState("");
   const [nowPlayingTransitionKey, setNowPlayingTransitionKey] = useState("empty:0");
-  const [playQueue, setPlayQueue] = useState<string[]>(() => readLocalJson<string[]>(QUEUE_STORAGE_KEY, []));
-  const [queueHistory, setQueueHistory] = useState<QueueHistoryItem[]>(() => readLocalJson<QueueHistoryItem[]>(QUEUE_HISTORY_STORAGE_KEY, []));
+  const [playQueue, setPlayQueue] = useState<string[]>(() => readLocalJson<string[]>(libraryStorageKey(QUEUE_STORAGE_KEY), []));
+  const [queueHistory, setQueueHistory] = useState<QueueHistoryItem[]>(() => readLocalJson<QueueHistoryItem[]>(libraryStorageKey(QUEUE_HISTORY_STORAGE_KEY), []));
   const [repeatPlaylist, setRepeatPlaylist] = useState(() => readLocalJson<boolean>(REPEAT_PLAYLIST_STORAGE_KEY, false));
   const [queueDropHot, setQueueDropHot] = useState(false);
   const queueDropHotRef = useRef(false);
 
-  useEffect(() => { writeLocalJson(QUEUE_STORAGE_KEY, playQueue); }, [playQueue]);
-  useEffect(() => { writeLocalJson(QUEUE_HISTORY_STORAGE_KEY, queueHistory); }, [queueHistory]);
+  useEffect(() => { writeLocalJson(libraryStorageKey(QUEUE_STORAGE_KEY), playQueue); }, [playQueue]);
+  useEffect(() => { writeLocalJson(libraryStorageKey(QUEUE_HISTORY_STORAGE_KEY), queueHistory); }, [queueHistory]);
   useEffect(() => { writeLocalJson(REPEAT_PLAYLIST_STORAGE_KEY, repeatPlaylist); }, [repeatPlaylist]);
   useEffect(() => { writeLocalJson(SHUFFLE_STORAGE_KEY, isShuffle); }, [isShuffle]);
   useEffect(() => { writeLocalJson(REPEAT_MODE_STORAGE_KEY, repeatMode); }, [repeatMode]);

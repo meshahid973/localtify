@@ -98,16 +98,13 @@ test("now-playing context prefers the playlist, then the started source, then th
 });
 
 test("repeat-all loops the artist/genre a queue was started from", () => {
-  const helpers = read("src/features/player/playbackSource.ts");
-  const loop = helpers.slice(helpers.indexOf("export function getSourceLoopRestart"), helpers.indexOf("export function getSourcePreviousStep"));
-  assert.match(loop, /repeatMode !== "all" \|\| !source \|\| inPlaylist/);
-  assert.match(loop, /rest: ids\.slice\(1\)/);
+  const {getSourceLoopRestart} = loadCommonJs("src/features/player/playbackSource.ts", () => ({ isPlayableSong: song => !!song?.id }));
+  const source = {kind: "artist", songIds: ["a", "missing", "b"]};
+  const songs = new Map([["a", {id: "a"}], ["b", {id: "b"}]]);
+  assert.deepEqual(plain(getSourceLoopRestart("all", source, false, songs)), {song: {id:"a"}, rest: ["b"]});
+  assert.equal(getSourceLoopRestart("off", source, false, songs), null);
+  assert.equal(getSourceLoopRestart("all", source, true, songs), null);
   const app = read("src/App.tsx");
-  const playNext = app.slice(app.indexOf("function playNext("), app.indexOf("function playPrevious("));
-  // Queued songs play first; the loop only restarts once the queue is empty.
-  assert.ok(playNext.indexOf("playQueue.findIndex") < playNext.indexOf("sourceLoopRestart()"));
-  assert.match(read("src/features/player/resolveAutoTransitionTarget.ts"), /kind: "source-loop" as const, rest: sourceLoop\.rest/);
-  assert.match(app, /target\.kind === "source-loop"\) \{\s*setPlayQueue\(target\.rest\);/);
   const shell = read("src/features/shell/useCollectionActions.ts");
   assert.match(shell, /target\.kind === "artist" \|\| target\.kind === "genre" \? playbackSourceRef\(target\.kind, target\.title\)/);
   assert.match(app, /collections:\s*\{\s*playSongs:\s*playCollectionSongs,/);

@@ -38,6 +38,7 @@ function adoptLike(songId: string, liked: boolean, changedAt: number) {
 }
 
 function receive(data: string) {
+  if (phoneLibrary.switchingLibrary) return;
   let event: LiveEvent;
   try { event = JSON.parse(data) as LiveEvent; } catch { return; }
   if (event.type === "hello" || event.type === "presence") {
@@ -59,7 +60,7 @@ function receive(data: string) {
 
 async function post(message: LiveMessage): Promise<LiveReply> {
   const pairing = phoneLibrary.pairing;
-  if (!pairing) return { ok: false, error: "" };
+  if (!pairing || phoneLibrary.switchingLibrary) return { ok: false, error: "" };
   try {
     const response = await LocaltifyNative.request({
       url: `${pairing.url}/v1/live`, method: "POST", timeoutMs: SEND_TIMEOUT_MS,
@@ -96,7 +97,7 @@ async function refreshPresence() {
 function connect() {
   window.clearTimeout(backgroundTimer);
   const pairing = phoneLibrary.pairing;
-  if (!pairing || status === "unsupported") return;
+  if (!pairing || phoneLibrary.switchingLibrary || status === "unsupported") return;
   if (status === "off" || status === "offline") setStatus("connecting");
   // The native stream can survive a WebView reload, so its original hello may
   // predate these listeners. Recover presence even when no new stream opens.
@@ -117,7 +118,7 @@ function followVisibility() {
   if (document.visibilityState === "visible") return connect();
   backgroundTimer = window.setTimeout(() => {
     if (document.visibilityState === "visible") return;
-    if (navigator.mediaSession.playbackState === "playing" || remotePlaying) return followVisibility();
+    if (navigator.mediaSession?.playbackState === "playing" || remotePlaying) return followVisibility();
     disconnect();
   }, BACKGROUND_GRACE_MS);
 }

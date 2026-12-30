@@ -4,30 +4,17 @@ import type { AppToastKind, View } from "../shell/view.types";
 import type { LibraryDropSide, Song } from "../library/song.types";
 import { insertIdNearTarget, reorderIdList } from "../library/library.utils";
 import { prettyTitle } from "../search/search.utils";
-import { readRecoveryJournal } from "../../shared/storage/recoveryJournal";
+import { readRecoveryJournal, libraryStorageKey } from "../../shared/storage/recoveryJournal";
 import { makeLocalId } from "../../shared/storage/localStorage";
-import { PLAYLIST_RECOVERY_KEY } from "./playlist.constants";
+import { PLAYLIST_RECOVERY_KEY as playlistRecoveryKey } from "./playlist.constants";
 import type { Playlist } from "./playlist.types";
 import { prepareGeneratedPlaylist } from "./generatedPlaylist";
 import { cleanPlaylistArtwork, cleanPlaylistList } from "./playlist.utils";
+import { decodePlaylistRecovery, encodePlaylistRecovery, type PlaylistRecovery } from "./playlistJournal";
 import { createPlaylistPersistence, samePlaylists } from "./playlistPersistence";
 import { useStableCallback } from "../../shared/hooks/useStableCallback";
 import { cleanSmartRules, evaluateSmartRules, needsListeningCounts, type SmartRules } from "./smartPlaylist";
 import { useSmartPlaylistView } from "./useSmartPlaylistView";
-
-function isPlaylistRecoverySnapshot(value: unknown): value is Playlist[] {
-  if (!Array.isArray(value)) return false;
-  const ids = new Set<string>();
-  return value.every(item => {
-    if (!item || typeof item.id !== "string" || !item.id || ids.has(item.id) ||
-      typeof item.name !== "string" || !Number.isFinite(item.createdAt) ||
-      !Array.isArray(item.songIds) || !item.songIds.every((id: unknown) => typeof id === "string") ||
-      (item.coverArtwork !== undefined && typeof item.coverArtwork !== "string") ||
-      (item.rules != null && !cleanSmartRules(item.rules))) return false;
-    ids.add(item.id);
-    return true;
-  });
-}
 
 export type PlaylistsControllerOptions = {
   songs: Song[];
@@ -44,6 +31,7 @@ export function usePlaylistsController({
   setStatusText,
   showAppToast
 }: PlaylistsControllerOptions) {
+  const PLAYLIST_RECOVERY_KEY = libraryStorageKey(playlistRecoveryKey);
   const recoveryBlocked = useRef(false);
   const [storedPlaylists, publishPlaylists] = useState<Playlist[]>([]);
   const { playlists, listeningCounts, smartNow, setSmartPreviewOpen } = useSmartPlaylistView(storedPlaylists, songs);
@@ -67,7 +55,7 @@ export function usePlaylistsController({
         return;
       }
       if (samePlaylists(base, draft)) window.localStorage.removeItem(PLAYLIST_RECOVERY_KEY);
-      else window.localStorage.setItem(PLAYLIST_RECOVERY_KEY, JSON.stringify({base, draft}));
+      else window.localStorage.setItem(PLAYLIST_RECOVERY_KEY, JSON.stringify(encodePlaylistRecovery(base, draft)));
     },
     failed: (_error, recoveryDurable, databaseSaved) => {
       const message = databaseSaved ? "Playlists saved, but recovery cleanup failed. Retry before closing."
@@ -79,13 +67,13 @@ export function usePlaylistsController({
   }));
   const flushPlaylists = persistence.flush;
   const initializePlaylists = useCallback((remote: Playlist[]) => {
-    type Recovery = {base: Playlist[]; draft: Playlist[]};
-    const recovery = readRecoveryJournal(() => window.localStorage, PLAYLIST_RECOVERY_KEY, (value): value is Recovery => {
-      const item = value as Partial<Recovery> | null;
-      return !!item && isPlaylistRecoverySnapshot(item.base) && isPlaylistRecoverySnapshot(item.draft);
+    let decoded: PlaylistRecovery | null = null;
+    const recovery = readRecoveryJournal(() => window.localStorage, PLAYLIST_RECOVERY_KEY, (value): value is object => {
+      decoded = decodePlaylistRecovery(value);
+      return decoded !== null;
     });
     recoveryBlocked.current = recovery.blocked;
-    persistence.initialize(remote, recovery.value ?? undefined);
+    persistence.initialize(remote, decoded ?? undefined);
     if (recovery.archived || recovery.blocked) {
       const message = recovery.blocked
         ? "Playlist recovery is unreadable. Edits are disabled; restart or copy recovery data in Advanced settings."
@@ -94,11 +82,11 @@ export function usePlaylistsController({
       showAppToast(message, "error");
     }
     void persistence.flush();
-  }, [persistence, setStatusText, showAppToast]);
+  }, [persistence, setStatusText, showAppToast, PLAYLIST_RECOVERY_KEY]);
   const setPlaylists = useCallback<Dispatch<SetStateAction<Playlist[]>>>(update => {
     if (recoveryBlocked.current) { showAppToast("Playlist edits are disabled until recovery storage is available. Restart Localtify.", "error"); return; }
     const previous = persistence.current();
-    persistence.set(cleanPlaylistList(typeof update === "function" ? update(previous) : update));
+    persistence.set(cleanPlaylistList(typeof update === "function" ? update(previous) : update, undefined, previous));
   }, [persistence, showAppToast]);
   const confirmSaved = useCallback(async (message: string, matches: (items: Playlist[]) => boolean) => {
     if (!await flushPlaylists()) return false;

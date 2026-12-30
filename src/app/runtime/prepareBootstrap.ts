@@ -12,7 +12,7 @@ import { readLocalJson } from "../../shared/storage/localStorage";
 
 export async function prepareBootstrap(payload: Awaited<ReturnType<Window["localitfy"]["bootstrap"]>>, platformInfo: ReturnType<typeof getLocaltifyPlatformInfo>, writeSettings: (next: Settings) => Promise<unknown>, showAppToast: (message: string, type: "error") => void) {
   const storedSettings = payload.settings || {};
-  const shouldApplyV013Defaults = window.localStorage.getItem(V013_DEFAULTS_KEY) !== "true";
+  const shouldApplyV013Defaults = !readLocalJson<boolean>(V013_DEFAULTS_KEY, false);
   const shouldApplyStartWithWindowsDefault = platformInfo.startupSettingSupported && typeof storedSettings.startWithWindows === "undefined";
   const { settings: nextSettings, changed: visualSettingsChanged } = migrateVisualSettings(storedSettings, {
     ...defaultSettings,

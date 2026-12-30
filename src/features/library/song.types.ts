@@ -4,6 +4,10 @@ export type Song = {
   artist: string;
   album: string;
   genre?: string;
+  albumArtist?: string | null;
+  track?: number | null;
+  disc?: number | null;
+  year?: string | null;
   filePath: string;
   /** Runtime-only playback URL. Persisted URLs must not be trusted across runs. */
   url: string;

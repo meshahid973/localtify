@@ -12,6 +12,7 @@
   --lt-fill-selected: rgba(var(--lt-accent-rgb), .14);
   --lt-surface-raised: #19191c;
   --lt-danger: #ff8095;
+  --lt-on-danger: #18181b;
   --lt-danger-rgb: 255, 128, 149;
   --lt-warning: #ffd27a;
   --lt-warning-rgb: 255, 210, 122;
@@ -48,6 +49,7 @@
   --lt-fill-selected: rgba(var(--lt-accent-rgb), .10);
   --lt-surface-raised: #e7e7eb;
   --lt-danger: #b42343;
+  --lt-on-danger: #ffffff;
   --lt-danger-rgb: 180, 35, 67;
   --lt-warning: #895600;
   --lt-warning-rgb: 137, 86, 0;

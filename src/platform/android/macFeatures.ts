@@ -24,7 +24,7 @@ type MacAnswer<T> = { ok: boolean; result?: T; error?: string };
  */
 export async function callMac<T>(channel: string, payload: unknown, timeoutMs = 5000): Promise<MacAnswer<T>> {
   const pairing = phoneLibrary.pairing;
-  if (!pairing || (samePair(unreachablePair, pairing) && Date.now() < unreachableUntil)) return { ok: false };
+  if (!pairing || phoneLibrary.switchingLibrary || (samePair(unreachablePair, pairing) && Date.now() < unreachableUntil)) return { ok: false };
   const stillPaired = () => samePair(pairing, phoneLibrary.pairing);
   let response: { status: number; body: string };
   try {

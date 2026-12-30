@@ -92,7 +92,7 @@ function SongGroupBody({ kind, name, members, loading, currentId, isPlaying, tog
         onShuffle={() => actions.playCollection(target, { shuffle: true })}
         onQueue={() => actions.queueCollection(playbackTarget)}
         onMore={(event) => actions.openCollectionMenu(event, target)}
-        sort={{value:sort,onChange:setSort,defaultLabel:"Popular / default"}}
+        sort={{value:sort,onChange:setSort,defaultLabel:"Popular"}}
         search={<input className="pageHeaderSearch" type="search" aria-label="Search collection tracks" placeholder="Search tracks"
           value={query} onChange={event => setQuery(event.currentTarget.value)} />}
       >

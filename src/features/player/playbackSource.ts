@@ -32,11 +32,19 @@ export function getSourceLoopRestart(repeatMode: RepeatMode, source: PlaybackSou
 export function getSourcePreviousStep(repeatMode: RepeatMode, source: PlaybackSource | null, currentSongId: string, songsById: Map<string, Song>) {
   if (!source) return null;
   const ids = playableSourceIds(source, songsById);
-  const index = ids.indexOf(currentSongId);
-  if (index === -1) return null;
-  const previousIndex = index > 0 ? index - 1 : repeatMode === "all" ? ids.length - 1 : 0;
+  return getPreviousStep(ids, ids.indexOf(currentSongId), repeatMode === "all");
+}
+
+export function getPreviousStep(ids: string[], index: number, repeat: boolean) {
+  if (index < 0) return null;
+  const previousIndex = index > 0 ? index - 1 : repeat ? ids.length - 1 : 0;
   const queueChange = previousIndex < index ? "requeue-current" : previousIndex > index ? "clear" : "keep";
   return { songId: ids[previousIndex], queueChange } as const;
+}
+
+export function rewindQueue(queue: string[], currentId: string, change: NonNullable<ReturnType<typeof getPreviousStep>>["queueChange"]) {
+  return change === "requeue-current" ? [currentId, ...queue.filter(id => id !== currentId)]
+    : change === "clear" ? [] : queue;
 }
 
 export function moveQueueItem(queue: string[], from: number, to: number) {

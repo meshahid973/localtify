@@ -37,12 +37,35 @@ try {
     \`);
     db.prepare("INSERT INTO songs (id, title, artist, filePath) VALUES (?, ?, ?, ?)")
       .run("legacy-song", "legacy title", "legacy artist", "C:/Music/legacy.mp3");
+    db.prepare("INSERT INTO songs VALUES (?, ?, ?, ?)").run("mixed", "Existing references", "test", "mixed.flac");
+    require("./electron/db/play-events.cjs").createPlayEventsTable(db);
+    require("./electron/db/song-analysis.cjs").createSongAnalysisTable(db);
+    require("./electron/db/lyrics-selections.cjs").createLyricsSelectionsTable(db);
+    db.exec("INSERT INTO play_events (id,sessionId,songId,startedAt,updatedAt,msListened) VALUES ('kept','s','mixed',2,3,1)");
+    db.exec("INSERT INTO song_analysis (songId,analyzerVersion,modelId,filePath,fileSize,fileMtime,status,analyzedAt) VALUES ('mixed',1,'fixture','mixed.flac',123,456,'failed',4)");
+    db.exec("INSERT INTO lyrics_selections (songId,offsetMs) VALUES ('mixed',99)");
     db.close();
   `, [dbPath]);
 
   const migrationOutput = runStage("migrate and backup", `
     const db = require(process.argv[2]);
-    db.initDatabase(process.argv[1]);
+    const connection = db.initDatabase(process.argv[1]);
+    const assert = require("node:assert/strict");
+    for (const table of ["play_events", "song_analysis", "lyrics_selections"]) {
+      assert.equal(connection.pragma("foreign_key_list(" + table + ")")[0].table, "songs");
+      assert.equal(connection.prepare("SELECT count(*) AS n FROM " + table + " WHERE songId = ?").get("mixed").n, 1);
+    }
+    assert.equal(connection.pragma("foreign_keys", { simple: true }), 1);
+    db.saveLyricsOffset("mixed", 111);
+    assert.equal(db.getLyricsSelection("mixed").offsetMs, 111);
+    assert.deepEqual(connection.pragma("foreign_key_check"), []);
+    db.deleteSong("mixed");
+    for (const table of ["play_events", "song_analysis", "lyrics_selections"]) {
+      assert.equal(connection.prepare("SELECT count(*) AS n FROM " + table + " WHERE songId = ?").get("mixed").n, 0);
+    }
+    assert.equal(connection.prepare("SELECT COUNT(*) AS n FROM pragma_index_list('songs') i WHERE [unique] AND EXISTS (SELECT 1 FROM pragma_index_info(i.name) WHERE name = 'filePath')").get().n, 1);
+    db.insertSongs([{id:"ignored-new-id",filePath:"C:/Music/legacy.mp3",disc:2,track:3,year:"2003",albumArtist:"Tagged artist"}]);
+    db.insertSongs([{id:"missing-tags",filePath:"C:/Music/legacy.mp3"}]);
     const status = db.getDatabaseStatus();
     if (status.schemaVersion !== status.expectedSchemaVersion) throw new Error("schema migration did not reach current version");
     const song = db.getSongs().find((item) => item.id === "legacy-song");
@@ -118,7 +141,11 @@ try {
     db.savePlaylists(db.getPlaylists().filter(item=>item.id!=="plain"));
     if(inspect.prepare("SELECT COUNT(*) AS n FROM playlists WHERE id=?").get("plain").n!==0) throw new Error("Removed playlist retained");
     inspect.prepare("INSERT INTO daily_mixes (day, edition, fingerprint, result, generatedAt) VALUES (?, ?, ?, ?, ?)").run("2026-10-16", 0, "fixture", "{}", now);
+    const reader = new Database(process.argv[1], {readonly:true});
+    reader.exec("BEGIN"); reader.prepare("SELECT count(*) FROM songs").get();
+    db.saveSettings({ phase3Wal: "visible-after-reader" });
     const backupPath = db.backupDatabase("phase3-restore-test");
+    reader.exec("ROLLBACK"); reader.close();
     if (inspect.prepare("SELECT COUNT(*) AS n FROM play_events").get().n !== 1) throw new Error("duplicate events persisted");
     inspect.close();
     console.log(JSON.stringify({ backupPath, schemaVersion: status.schemaVersion }));
@@ -147,8 +174,11 @@ try {
     db.initDatabase(process.argv[1]);
     const song = db.getSongs().find((item) => item.id === "legacy-song");
     if (!song || song.title !== "legacy title") throw new Error("backup restore did not restore song data");
+    const assert = require("node:assert/strict");
+    assert.deepEqual([song.albumArtist, song.disc, song.track, song.year], ["Tagged artist", 2, 3, "2003"]);
     if (song.genre !== "Synthpop") throw new Error("backup restore did not restore genre metadata");
     const settings = db.getSettings();
+    if (settings.phase3Wal !== "visible-after-reader") throw new Error("Manual snapshot omitted committed WAL data");
     if (settings.phase3Recovery !== "before-backup") throw new Error("backup restore did not restore settings");
     const status = db.getDatabaseStatus();
     if (status.schemaVersion !== status.expectedSchemaVersion) throw new Error("restored database schema is invalid");
@@ -181,6 +211,134 @@ try {
     if (db.recordPlayEvent(checkpoint)) throw new Error("late checkpoint recreated cleared history");
     inspect.close();
   `, [dbPath, dbModulePath]);
+
+  runStage("healthy startup and foreign-version guard", `
+    const fs = require("node:fs"), path = require("node:path"), assert = require("node:assert/strict");
+    const Database = require("better-sqlite3"), library = require(process.argv[2]);
+    const target = process.argv[1];
+    const connection = library.initDatabase(target);
+    library.insertSongs([{id:"fixture",filePath:"healthy.flac"}]);
+    connection.exec("UPDATE songs SET duration = -1 WHERE id='fixture'");
+    const stamp = connection.prepare("SELECT migratedAt FROM database_version").get().migratedAt;
+    const before = library.getSongsRevision();
+    const external = new Database(target);
+    external.prepare("UPDATE songs SET artist=? WHERE id='fixture'").run("changed elsewhere");
+    assert.notEqual(library.getSongsRevision(), before);
+    external.close();
+    connection.close();
+    const reopened = library.initDatabase(target);
+    assert.equal(reopened.prepare("SELECT duration FROM songs WHERE id='fixture'").get().duration, -1);
+    assert.equal(reopened.prepare("SELECT migratedAt FROM database_version").get().migratedAt, stamp);
+    assert.equal(library.getDatabaseStatus().lastMigration.migrated, false);
+    library.repairDatabaseNow();
+    assert.equal(reopened.prepare("SELECT duration FROM songs WHERE id='fixture'").get().duration, 0);
+    reopened.pragma("journal_mode = DELETE");
+    reopened.prepare("UPDATE schema_meta SET value='999' WHERE key='schemaVersion'").run();
+    reopened.close();
+    const original = fs.readFileSync(target), oldFiles = fs.readdirSync(path.dirname(target)).sort();
+    assert.throws(() => library.initDatabase(target), /newer Localtify/);
+    assert.deepEqual(fs.readFileSync(target), original);
+    assert.deepEqual(fs.readdirSync(path.dirname(target)).sort(), oldFiles);
+  `, [path.join(tempDir,"healthy.sqlite"), dbModulePath]);
+
+  runStage("ambiguous legacy rows roll back without loss", `
+    const fs = require("node:fs"), path = require("node:path"), Database = require("better-sqlite3"), assert = require("node:assert/strict");
+    const target = process.argv[1], seed = new Database(target);
+    seed.exec("CREATE TABLE songs(id TEXT PRIMARY KEY, path TEXT); INSERT INTO songs VALUES ('a','song.flac'),('b',' song.flac ');");
+    seed.exec("CREATE TABLE history(song TEXT REFERENCES songs(id) ON DELETE CASCADE); INSERT INTO history VALUES ('a'),('b');");
+    seed.close();
+    assert.throws(() => require(process.argv[2]).initDatabase(target), /UNIQUE/);
+    const backup = fs.readdirSync(path.dirname(target)).find(name => name.startsWith(path.basename(target) + ".backup-"));
+    assert.ok(backup);
+    for (const file of [target, path.join(path.dirname(target), backup)]) {
+      const check = new Database(file, {readonly:true});
+      assert.deepEqual(check.prepare("SELECT id FROM songs ORDER BY id").pluck().all(), ["a","b"]);
+      assert.equal(check.prepare("SELECT count(*) FROM history").pluck().get(), 2);
+      assert.equal(check.pragma("foreign_key_list(history)")[0].table, "songs");
+      assert.equal(check.prepare("SELECT COUNT(*) FROM sqlite_schema WHERE name='songs_rebuild'").pluck().get(), 0);
+      check.close();
+    }
+  `, [path.join(tempDir,"rollback.sqlite"), dbModulePath]);
+
+  runStage("repair previously retargeted child and preserve legacy path uniqueness", `
+    const library = require(process.argv[2]), assert = require("node:assert/strict"), Database = require("better-sqlite3");
+    const target = process.argv[1], legacy = new Database(target);
+    legacy.pragma("foreign_keys=OFF");
+    legacy.exec("CREATE TABLE songs(id TEXT PRIMARY KEY, filePath TEXT NOT NULL, dateAdded TEXT NOT NULL); CREATE UNIQUE INDEX idx_songs_filePath ON songs(filePath); INSERT INTO songs VALUES ('m', 'song.flac','2020-01-01')");
+    legacy.exec("CREATE TABLE lyrics_selections(songId TEXT PRIMARY KEY REFERENCES songs_old_123(id) ON DELETE CASCADE, lrclibId INTEGER, lyricsResult TEXT, offsetMs INTEGER NOT NULL DEFAULT 0); INSERT INTO lyrics_selections(songId,offsetMs) VALUES('m',12)");
+    legacy.close();
+    const fresh = library.initDatabase(target);
+    assert.equal(library.getLyricsSelection("m").offsetMs, 12);
+    library.saveLyricsOffset("m", 15); assert.equal(library.getLyricsSelection("m").offsetMs, 15);
+    assert.equal(fresh.pragma("foreign_key_list(lyrics_selections)")[0].table,"songs");
+    assert.throws(() => fresh.prepare("INSERT INTO songs (id,filePath,dateAdded) VALUES ('another','song.flac','2020-02-01')").run(), /UNIQUE/);
+    fresh.close();
+  `, [path.join(tempDir,"retarget.sqlite"), dbModulePath]);
+
+  runStage("legacy WAL snapshot recovery", `
+    const fs = require("node:fs"), path = require("node:path"), assert = require("node:assert/strict");
+    const Database = require("better-sqlite3");
+    const appData = process.argv[1], stable = path.join(appData, "localitfy"), legacy = path.join(appData, "localtify");
+    fs.mkdirSync(legacy, { recursive: true });
+    const paths = {appData, userData: stable};
+    const runtime = require("./electron/runtime/user-data.cjs").createUserDataRuntime({ app: {
+      getPath: key => paths[key], setPath: (key, value) => {paths[key]=value;} }});
+    runtime.configureStableUserDataPath();
+    const sourcePath = path.join(legacy, runtime.sqliteFileName), source = new Database(sourcePath);
+    source.pragma("journal_mode=WAL"); source.pragma("wal_autocheckpoint=0");
+    source.exec("CREATE TABLE songs(id TEXT PRIMARY KEY); INSERT INTO songs VALUES ('one')");
+    source.pragma("wal_checkpoint(TRUNCATE)"); source.exec("INSERT INTO songs VALUES ('two')");
+    assert.ok(fs.statSync(sourcePath+"-wal").size > 0);
+    (async () => {
+      const recovery = await runtime.restoreDatabaseFromOldUserDataIfNeeded();
+      assert.equal(recovery.restored, true);
+      const restored = new Database(recovery.dbPath, {readonly:true});
+      assert.deepEqual(restored.prepare("SELECT id FROM songs ORDER BY id").pluck().all(), ["one","two"]);
+      assert.equal(restored.pragma("integrity_check",{simple:true}), "ok"); restored.close();
+      assert.equal((await runtime.restoreDatabaseFromOldUserDataIfNeeded()).restored, false);
+      assert.equal(source.prepare("SELECT count(*) AS n FROM songs").get().n, 2); source.close();
+    })().catch(error => { console.error(error); process.exitCode=1; });
+  `, [path.join(tempDir,"recovery-app-data")]);
+
+  runStage("retain legacy pairing only for the existing database", `
+    const fs = require("node:fs"), path = require("node:path"), crypto = require("node:crypto"), assert = require("node:assert/strict");
+    const db = require(process.argv[2]);
+    const {createSyncServer}=require("./electron/sync/server.cjs");
+    const {createDatabaseRepositories}=require("./electron/db/repositories.cjs");
+    const sha=value=>crypto.createHash("sha256").update(value).digest("hex");
+    (async()=>{
+      for (const kind of ["bound","unbound","v22","restored","fresh"]) {
+        const folder=path.join(process.argv[1],kind); fs.mkdirSync(folder,{recursive:true});
+        const target=path.join(folder,"localitfy.sqlite"), sidecar=path.join(folder,"phone-sync.json");
+        const oldId=crypto.randomUUID(), deviceId=crypto.randomUUID(), token=crypto.randomUUID();
+        const devices=[{id:deviceId,tokenHash:sha(token),name:"Fixture phone"}];
+        fs.writeFileSync(sidecar,JSON.stringify({enabled:true,devices,...((kind==="unbound"||kind==="v22")?{}:{libraryId:oldId})}));
+        const body={sequence:1,songs:{a:{playCountDelta:3}}};
+        if(kind!=="fresh"){
+          const old=db.initDatabase(target);
+          db.insertSongs([{id:"a",title:"Fixture",filePath:path.join(folder,"a.mp3"),playCount:2}]); fs.writeFileSync(path.join(folder,"a.mp3"),"fixture");
+          db.applyPhoneSyncBatch(deviceId,1,sha(JSON.stringify(body)),()=>{db.patchSong("a",{playCount:5});return {applied:{songs:1,playlists:0,playEvents:0},finishedEvents:[],likes:[]}});
+          const previous=kind==="v22"?22:23;
+          old.exec("DELETE FROM schema_meta WHERE key='libraryId'; DROP TABLE song_redirects; UPDATE schema_meta SET value="+previous+" WHERE key='schemaVersion'; UPDATE database_version SET version="+previous+"; PRAGMA user_version="+previous+";");
+          old.close();
+        }
+        const connection=db.initDatabase(target,{adoptLegacyPairing:kind!=="restored"});
+        const realId=db.getLibraryIdentity();
+        assert.equal(realId===oldId,kind==="bound");
+        const server=createSyncServer({repositories:createDatabaseRepositories(db),statePath:sidecar,coverPath:()=>""});
+        try {
+          const port=await server.start(0), url="http://127.0.0.1:"+port;
+          const response=await fetch(url+"/v1/changes",{method:"POST",headers:{Authorization:"Bearer "+token},body:JSON.stringify(body)});
+          if(kind==="bound"||kind==="unbound"||kind==="v22"){
+            assert.equal(response.status,200);
+            assert.equal(db.getSong("a").playCount,5,"an acknowledged legacy batch is not replayed twice");
+            assert.equal(JSON.parse(fs.readFileSync(sidecar,"utf8")).libraryId, realId);
+            assert.equal(db.getLegacyPairingFingerprint(),null);
+          }else assert.equal(response.status,401,"a different database never inherits the prior pairing");
+        }finally{await server.stop();connection.close();}
+      }
+    })().catch(error=>{console.error(error);process.exitCode=1});
+  `, [path.join(tempDir,"legacy-pairings"), dbModulePath]);
 
   console.log(`[database-recovery] migration + verified backup restore passed (schema ${migration.schemaVersion})`);
 } finally {

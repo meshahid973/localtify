@@ -146,7 +146,6 @@ export function createCrossfadePlayback(runtime: Runtime, options: CrossfadeOpti
       isSeekingRef.current ||
       crossfadeAutoStartedRef.current ||
       performance.now() - crossfadeLastStartAtRef.current < 900 ||
-      settings.reducedMotion ||
       !settings.crossfadeEnabled
     ) {
       return;

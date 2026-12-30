@@ -40,7 +40,8 @@ export default function AndroidSyncSettings() {
     operation.current = true;
     setBusy(true); setMessage("");
     try {
-      await pairWithMac(address, code);
+      const switched = await pairWithMac(address, code, () => window.confirm("Switch to a different desktop library? This stops playback and replaces the phone’s offline library. Previous edits, playlists and listening history will be archived on this phone, not sent to the new computer."));
+      if (switched) { window.location.reload(); return; }
       restartLiveConnection();
       setPaired(true); setCode("");
       void syncNow();

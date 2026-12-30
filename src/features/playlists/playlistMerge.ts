@@ -1,12 +1,21 @@
 import type { Playlist as SyncPlaylist } from "./playlist.types";
 
 function sameRules(a: SyncPlaylist, b: SyncPlaylist) {
-  return JSON.stringify(a.rules ?? null) === JSON.stringify(b.rules ?? null);
+  return a.rules === b.rules || JSON.stringify(a.rules ?? null) === JSON.stringify(b.rules ?? null);
+}
+
+function sameSongIds(a: string[], b: string[]) {
+  return a === b || (a.length === b.length && a.every((id, i) => id === b[i]));
+}
+
+export function sameStoredPlaylist(a: SyncPlaylist, b: SyncPlaylist) {
+  return a === b || (a.id === b.id && a.createdAt === b.createdAt && a.name === b.name &&
+    (a.coverArtwork ?? "") === (b.coverArtwork ?? "") && sameRules(a, b) && sameSongIds(a.songIds, b.songIds));
 }
 
 function samePlaylist(a: SyncPlaylist, b: SyncPlaylist) {
-  return a.name === b.name && (a.coverArtwork || "") === (b.coverArtwork || "") &&
-    sameRules(a, b) && (!!a.rules || (a.songIds.length === b.songIds.length && a.songIds.every((id, index) => id === b.songIds[index])));
+  return a === b || a.name === b.name && (a.coverArtwork || "") === (b.coverArtwork || "") &&
+    sameRules(a, b) && (!!a.rules || sameSongIds(a.songIds, b.songIds));
 }
 
 // Keep unchanged relative order from the receiving device. Apply the incoming device's
@@ -96,7 +105,7 @@ export function phonePlaylistChanges(base: SyncPlaylist[], mac: SyncPlaylist[], 
       ...(rulesChanged ? { rules } : {}),
       name: p.name !== b.name ? p.name : m.name,
       ...((p.coverArtwork || "") !== (b.coverArtwork || "") ? { coverArtwork: p.coverArtwork } : {}),
-      songIds: rules ? (rulesChanged ? p.songIds : m.songIds) : mergeSongIds(b.songIds, m.songIds, p.songIds)
+      songIds: rules ? (rulesChanged ? p.songIds : m.songIds) : sameSongIds(b.songIds, p.songIds) ? m.songIds : mergeSongIds(b.songIds, m.songIds, p.songIds)
     });
   }
   return { put, delete: remove };

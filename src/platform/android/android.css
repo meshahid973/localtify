@@ -291,7 +291,8 @@ html.platformAndroid .collectionHero {
 
 html.platformAndroid .collectionHeroCopy h1 { font-size: 24px; line-height: 1.12; }
 html.platformAndroid .collectionHeroActions { gap: 8px; }
-html.platformAndroid .collectionHeroActions > button { width: 44px; min-width: 44px; height: 44px; }
+html.platformAndroid .collectionHeroActions > button { min-width: 44px; height: 44px; }
+html.platformAndroid .collectionHeroActions > .collectionIconButton { width: 44px; }
 
 html.platformAndroid .trackRow {
   grid-template-columns: 44px minmax(0, 1fr) 44px 44px;

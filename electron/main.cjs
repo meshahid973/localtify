@@ -88,7 +88,7 @@ const savePlaylists = databaseRepositories.playlists.save;
 const { setDiscordActivity, clearDiscordActivity, getDiscordStatus, resetDiscordActivityCache } = require("./rpc.cjs");
 const { isDownloadFileInProgress } = require("./downloader.cjs");
 
-const { readLocalAudioMetadata } = require("./metadata-service.cjs");
+const { readLocalAudioMetadata, guardMetadataRepairPatch } = require("./metadata-service.cjs");
 const { findFolderCover, resolveSongCover } = require("./cover-service.cjs");
 
 const ipcRouter = createIpcRouter(ipcMain, {
@@ -754,6 +754,7 @@ async function buildAlbumFolderPreview(folderPath, index, existingPaths) {
       title: cleanAlbumFolderText(tagMetadata?.title, filenameMetadata.title),
       artist: cleanAlbumFolderText(tagMetadata?.artist, filenameMetadata.artist),
       album: cleanAlbumFolderText(tagMetadata?.album, filenameMetadata.album),
+      albumArtist: String(tagMetadata?.albumArtist || "").trim(),
       genre: String(tagMetadata?.genre || "").trim(),
       duration: durationMs > 0 ? Math.round(durationMs / 1000) : Number(tagMetadata?.duration || 0) || 0,
       durationMs,
@@ -767,14 +768,16 @@ async function buildAlbumFolderPreview(folderPath, index, existingPaths) {
   }
   parsedTracks.sort((a, b) => (a.disc || 1) - (b.disc || 1) || (a.track || 0) - (b.track || 0) || a.title.localeCompare(b.title));
   const artistCounts = new Map();
+  const albumArtistCounts = new Map();
   const albumCounts = new Map();
   for (const track of parsedTracks) {
     const artist = cleanAlbumFolderText(track.artist, "unknown artist");
     const album = cleanAlbumFolderText(track.album, "");
+    if (track.albumArtist) albumArtistCounts.set(track.albumArtist, (albumArtistCounts.get(track.albumArtist) || 0) + 1);
     if (artist && artist !== "unknown artist") artistCounts.set(artist, (artistCounts.get(artist) || 0) + 1);
     if (album && album !== "local album") albumCounts.set(album, (albumCounts.get(album) || 0) + 1);
   }
-  const albumArtist = [...artistCounts.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] || "various artists";
+  const albumArtist = [...(albumArtistCounts.size ? albumArtistCounts : artistCounts).entries()].sort((a, b) => b[1] - a[1])[0]?.[0] || "various artists";
   const tagAlbumTitle = [...albumCounts.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] || "";
   // Embedded album tags are authoritative; folder names are only a fallback
   // for files that do not contain usable album metadata.
@@ -889,16 +892,24 @@ async function handleAlbumFolderImport(event, payload = {}) {
         sourceUrl: album.sourcePath || "",
         sourceProviderUrl: album.sourcePath || ""
       };
+      for (const key of ["albumArtist", "disc", "track", "year"]) {
+        if (!existingSong[key] && metadata?.[key]) patch[key] = metadata[key];
+      }
       if (durationMs > 0) { patch.duration = duration; patch.durationMs = durationMs; }
       if (coverResult?.coverPath && existingSong.coverSource !== "custom") {
         patch.coverPath = coverResult.coverPath;
         patch.coverSource = coverResult.coverSource || "none";
         patch.coverUpdatedAt = coverResult.coverUpdatedAt || new Date().toISOString();
       }
-      patchSong(existingSong.id, patch);
-      repairedExistingCount += 1;
-      if (durationMs > 0) repairedDurationCount += 1;
-      if (coverResult?.coverPath) repairedCoverCount += 1;
+      // Metadata and artwork reads yield. Only repair fields the user has not
+      // changed since the scan, and never apply old tags to a relinked song.
+      const guarded = guardMetadataRepairPatch(existingSong, getSong(existingSong.id), patch);
+      if (Object.keys(guarded).length) {
+        patchSong(existingSong.id, guarded);
+        repairedExistingCount += 1;
+        if (Object.hasOwn(guarded, "durationMs")) repairedDurationCount += 1;
+        if (Object.hasOwn(guarded, "coverPath")) repairedCoverCount += 1;
+      }
       continue;
     }
 
@@ -1263,8 +1274,17 @@ app.whenReady().then(async () => {
   });
   await serviceRuntime.start();
   if (shutdown.isStarted()) return;
-  const databaseRecovery = restoreDatabaseFromOldUserDataIfNeeded();
-  initDatabase(databaseRecovery.dbPath || path.join(app.getPath("userData"), userDataRuntime.sqliteFileName));
+  let activeDatabasePath = path.join(app.getPath("userData"), userDataRuntime.sqliteFileName);
+  try {
+    const databaseRecovery = await restoreDatabaseFromOldUserDataIfNeeded();
+    if (shutdown.isStarted()) return;
+    activeDatabasePath = databaseRecovery.dbPath || activeDatabasePath;
+    initDatabase(activeDatabasePath, {adoptLegacyPairing: !databaseRecovery.restored});
+  } catch (error) {
+    dialog.showErrorBox("Localtify couldn't open your library", error?.message || "Database recovery failed.");
+    app.quit();
+    return;
+  }
   try {
     const savedSettings = getSettings();
     minimizeToTray = Boolean(savedSettings?.minimizeToTray);
@@ -1367,14 +1387,14 @@ app.whenReady().then(async () => {
   require("./downloader.cjs").setMusicCatalog(discoverMusicSearch);
   discoverCacheLifecycle = registerDiscoverIpc(ipcRouter, { diagnosticsEnabled: !app.isPackaged, musicBrainzClient, searchYouTubeMusic: discoverMusicSearch, searchYouTubeMusicRadio: discoverMusicSearch.radio, searchYouTubeArtwork: discoverMusicSearch, searchStore: require("./discover/catalog.cjs").createStoreSearch(), searchVocaDb: require("./discover/vocadb.cjs").createVocaDbSearch(),
     lookupDeezer: require("./discover/extra-artwork.cjs").createDeezerArtwork(),
-    lookupAudioDb: require("./discover/audiodb.cjs").createAudioDbArtwork({ apiKey: process.env.LOCALTIFY_AUDIODB_API_KEY || "" }), getSongs, getSettings, cacheFile: path.join(app.getPath("userData"), "discover-cache.json"), bioFile: path.join(app.getPath("userData"), "artist-bios.json") });
+    lookupAudioDb: require("./discover/audiodb.cjs").createAudioDbArtwork({ apiKey: process.env.LOCALTIFY_AUDIODB_API_KEY || "" }), getSongs, getSongsRevision: databaseRepositories.songs.revision, getSettings, cacheFile: path.join(app.getPath("userData"), "discover-cache.json"), bioFile: path.join(app.getPath("userData"), "artist-bios.json") });
   registerMovedSongRepairIpc(ipcRouter, {
     dialog, BrowserWindow, getWindow: () => mainWindow,
     getSongs, fileExists, isAudioFile, readMetadata: readLocalAudioMetadata,
     backupDatabase, relinkSongPaths: databaseRepositories.songs.relinkPaths,
     clearFileInfoCache, listSongsShaped
   });
-  registerDuplicateIpc(ipcRouter, { shell, getSongs, getAudioProfiles: databaseRepositories.analysis.profiles,
+  registerDuplicateIpc(ipcRouter, { shell, getDatabasePath: () => activeDatabasePath, getSongs, getSongsRevision: databaseRepositories.songs.revision, getAudioProfiles: databaseRepositories.analysis.profiles,
     mergeDuplicates: databaseRepositories.songs.mergeDuplicates, backupDatabase, clearFileInfoCache, listSongsShaped });
   ipcRouter.handle("album:scan-folder", async (event, payload = {}) => { try { return await handleAlbumFolderScan(event, payload); } catch (error) { console.log("[localtify album folder scan error]", error?.stack || error?.message || error); return { ok: false, error: error?.message || "album folder scan failed", songs: listSongsShaped(), albums: [] }; } });
   ipcRouter.handle("album:import-folder", async (event, payload = {}) => { try { return await handleAlbumFolderImport(event, payload); } catch (error) { console.log("[localtify album folder import error]", error?.stack || error?.message || error); return { ok: false, error: error?.message || "album folder import failed", songs: listSongsShaped(), albums: [] }; } });

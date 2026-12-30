@@ -216,39 +216,6 @@ button:disabled{
   image-rendering: auto;
 }
 
-.eq{
-  display: inline-flex;
-  align-items: end;
-  gap: 2px;
-  height: 10px;
-  margin-right: 6px;
-}
-
-.eq i{
-  width: 3px;
-  height: 4px;
-  border-radius: var(--pill);
-  background: var(--accent);
-}
-
-.eq.active i:nth-child(1){
-  animation: eq 0.72s infinite ease-in-out;
-}
-
-.eq.active i:nth-child(2){
-  animation: eq 0.72s 0.12s infinite ease-in-out;
-}
-
-.eq.active i:nth-child(3){
-  animation: eq 0.72s 0.24s infinite ease-in-out;
-}
-
-@keyframes eq {
-  50% {
-    height: 10px;
-  }
-}
-
 .songList{
   display: grid;
   gap: 7px;
@@ -335,16 +302,6 @@ button:disabled{
 .iconAction.liked{
   color: var(--button-text-on-accent);
   background: var(--accent);
-}
-
-.deleteAction{
-  opacity: 0.72;
-}
-
-.deleteAction:hover{
-  opacity: 1;
-  color: var(--lt-on-danger);
-  background: var(--lt-danger);
 }
 
 .stack{
@@ -477,10 +434,6 @@ button:disabled{
   50% {
     transform: translateY(-2px);
   }
-}
-
-[data-notes="off"] .eq{
-  display: none;
 }
 
 .denseList .songRow{
@@ -979,15 +932,6 @@ button:disabled{
   text-transform: uppercase;
 }
 
-.secretLayer.disco{
-  background: repeating-linear-gradient(90deg,
-      rgba(255,80,170,.1) 0 10vw,
-      rgba(90,220,255,.1) 10vw 20vw,
-      rgba(255,210,90,.1) 20vw 30vw,
-      rgba(120,255,170,.1) 30vw 40vw);
-  animation: secretEventIn 2600ms cubic-bezier(.2,.9,.2,1) forwards, discoShift 320ms steps(2,end) infinite;
-}
-
 @keyframes secretEventIn {
   0% { opacity: 0; transform: scale(1.02); }
   12% { opacity: 1; transform: scale(1); }
@@ -1026,20 +970,6 @@ button:disabled{
   opacity: 0;
 }
 
-.secretLayer.disco::before{
-  opacity: .75;
-  background: repeating-linear-gradient(90deg, rgba(var(--accent-rgb), .00) 0 60px, rgba(var(--accent-rgb), .14) 60px 66px),
-    repeating-linear-gradient(0deg, rgba(255,255,255,.00) 0 48px, rgba(255,255,255,.08) 48px 52px);
-  animation: localitfyDiscoSweep 1.9s linear infinite;
-}
-
-.secretLayer.disco::after{
-  opacity: .9;
-  background: linear-gradient(90deg, transparent 0 9%, rgba(var(--accent-rgb), .50) 10%, transparent 12% 39%, rgba(255,255,255,.18) 40%, transparent 43% 69%, rgba(var(--accent-rgb), .42) 70%, transparent 72% 100%);
-  filter: blur(10px);
-  animation: localitfyStageLights 1.35s ease-in-out infinite alternate;
-}
-
 .secretLayer.pulse::before{
   opacity: .65;
   background: repeating-linear-gradient(90deg, transparent 0 24px, rgba(var(--accent-rgb), .25) 24px 27px, transparent 27px 62px);
@@ -1067,16 +997,6 @@ button:disabled{
   box-shadow: 0 14px 44px rgba(0,0,0,.45), 0 0 28px rgba(var(--accent-rgb), .13) !important;
   backdrop-filter: blur(18px) saturate(150%) !important;
   animation: localitfyToastPop 2.2s cubic-bezier(.2,.9,.2,1) both !important;
-}
-
-@keyframes localitfyDiscoSweep {
-  from { transform: translateX(-80px); }
-  to { transform: translateX(80px); }
-}
-
-@keyframes localitfyStageLights {
-  from { transform: skewX(-12deg) translateX(-10%); }
-  to { transform: skewX(12deg) translateX(10%); }
 }
 
 @keyframes localitfyStarDrift {
@@ -1412,8 +1332,7 @@ button { transition: color var(--lt-control-motion) ease, background-color var(-
 
 .app,
 .app .content,
-.app .panel,
-.app .coverPage{
+.app .panel{
   background-image: none !important;
   background-size: auto !important;
 }

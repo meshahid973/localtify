@@ -1,3 +1,14 @@
+const crypto = require("node:crypto");
+
+function legacyPairingBinding(state) {
+  const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+  if (!state || (state.libraryId !== undefined && (typeof state.libraryId !== "string" || !uuid.test(state.libraryId))) || !Array.isArray(state.devices) ||
+      state.devices.some(device => !device || typeof device.id !== "string" || !uuid.test(device.id) || typeof device.tokenHash !== "string" || !/^[a-f0-9]{64}$/.test(device.tokenHash))) return null;
+  const devices = state.devices.map(device=>[device.id,device.tokenHash]).sort((a,b)=>a[0].localeCompare(b[0]));
+  if (new Set(devices.map(row=>row[0])).size !== devices.length) return null;
+  return {libraryId: state.libraryId || "", fingerprint: crypto.createHash("sha256").update(JSON.stringify(devices)).digest("hex")};
+}
+
 /**
  * One durable receipt per paired phone. Changes and their receipt commit in the same SQLite transaction.
  * phone_like_clock keeps when each song's like last changed (Mac clock), so the newest tap wins on either device.
@@ -34,4 +45,4 @@ function applyPhoneSyncBatch(database, deviceId, sequence, digest, apply) {
   })();
 }
 
-module.exports = { createPhoneSyncTable, applyPhoneSyncBatch, readLikeClock, writeLikeClock };
+module.exports = { legacyPairingBinding, createPhoneSyncTable, applyPhoneSyncBatch, readLikeClock, writeLikeClock };

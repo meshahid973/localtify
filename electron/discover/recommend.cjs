@@ -5,6 +5,7 @@
 const { artistCredits, notForMeTest } = require("../analysis/listening-signals.cjs");
 const { enrichCatalogTrack } = require("./artwork.cjs");
 const { safeDisplayCover } = require("../runtime/remote-cover.cjs");
+const { recordingKey, selectedYouTubeId, musicBrainzRecordingUrl } = require("./track-identity.cjs");
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const SEED_ARTISTS = 15;
@@ -19,24 +20,71 @@ const REPEAT_LEAD_PENALTY = .6;
 const key = (text) => String(text || "").trim().replace(/\s+/g, " ").toLocaleLowerCase();
 // "Song (feat. X) - 2011 Remaster" and "song" are the same song for "do I already have it".
 function titleKey(title) {
-  return key(title).replace(/\s*[([][^)\]]*[)\]]/g, "").replace(/\s+-\s+.*(remaster|version|edit|mix|live).*$/, "")
-    .replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+  const noise = /^(?:(?:feat\.?|ft\.?)\s+.+|(?:official\s+)?(?:(?:music|lyric)\s+video|audio|visuali[sz]er)|official\s+video|(?:\d{4}\s+)?remaster(?:ed)?(?:\s+\d{4})?)$/i;
+  return key(title).replace(/\s*[([]([^()[\]]+)[)\]]/g, (whole, part) => noise.test(part.trim()) ? "" : whole)
+    .replace(/\s+[-–—]\s+([^-–—]+)$/, (whole, part) => noise.test(part.trim()) ? "" : whole)
+    .replace(/[^\p{L}\p{N}\p{M}]+/gu, " ").trim();
 }
-const trackKey = (artist, title) => `${key(artistCredits(artist)[0])}|${titleKey(title)}`;
+const trackKey = (lead, title) => key(lead) + "|" + titleKey(title);
 
-/** Who you listen to most (plays, likes, recent listening), and which artists and songs you already have. */
+function recordingIds(track) {
+  const ids = [];
+  for (const raw of [track.recordingId, track.providerId]) {
+    const id = raw && recordingKey(raw);
+    if (id) ids.push(id);
+  }
+  if (track.sourceTrackId) {
+    const youtube = selectedYouTubeId(track.sourceTrackId);
+    const mb = musicBrainzRecordingUrl(track.sourceTrackId);
+    if (youtube) ids.push(recordingKey("ytmusic:" + youtube));
+    if (mb) ids.push(recordingKey(mb.slice(mb.lastIndexOf("/") + 1)));
+  }
+  return ids;
+}
+const providerOf = id => id.slice(0, id.lastIndexOf(":"));
+function ownershipIndex() {
+  const ownedArtists = new Set(), ownedTracks = new Set(), ids = new Set(), tagged = new Map();
+  function add(song, credits) {
+    for (const name of credits) ownedArtists.add(key(name));
+    const name = trackKey(credits[0], song.title);
+    const recording = recordingIds(song);
+    if (!recording.length) { ownedTracks.add(name); return; }
+    const matches = tagged.get(name) || [];
+    matches.push(recording);
+    tagged.set(name, matches);
+    for (const id of recording) ids.add(id);
+  }
+  function owns(track, artist = track.artist) {
+    const recording = recordingIds(track);
+    if (recording.some(id => ids.has(id))) return true;
+    const name = trackKey(artistCredits(artist)[0], track.title);
+    if (ownedTracks.has(name)) return true;
+    // Text is still useful when no comparable provider identifiers exist.
+    const matches = tagged.get(name);
+    return matches?.some(record => !record.some(id => recording.some(candidate =>
+      providerOf(candidate) === providerOf(id)))) || false;
+  }
+  return { ownedArtists, ownedTracks, add, owns };
+}
+function libraryOwnership(songs) {
+  const index = ownershipIndex();
+  for (const song of songs) {
+    const credits = artistCredits(song.artist);
+    if (credits.length) index.add(song, credits);
+  }
+  return index;
+}
+/** Who you listen to most (plays, likes, recent listening), and what you already own. */
 function libraryTaste(songs, hidden, now = Date.now()) {
   const artists = new Map();
-  const ownedArtists = new Set();
-  const ownedTracks = new Set();
+  const ownership = ownershipIndex();
   for (const song of songs) {
     const credits = artistCredits(song.artist);
     if (!credits.length) continue;
-    ownedTracks.add(trackKey(song.artist, song.title));
+    ownership.add(song, credits);
     const recent = now - (Date.parse(song.lastPlayed || "") || 0) < 30 * DAY_MS;
     const weight = .1 + Math.log1p(Number(song.playCount) || 0) + (song.liked ? 1.5 : 0) + (recent ? .5 : 0);
     credits.forEach((name, index) => {
-      ownedArtists.add(key(name));
       if (key(name) === "unknown artist" || hidden({ artist: name })) return;
       const entry = artists.get(key(name)) || { name, weight: 0 };
       // The lead artist carries the song; featured artists count for less.
@@ -48,14 +96,19 @@ function libraryTaste(songs, hidden, now = Date.now()) {
   const top = seeds[0]?.weight || 1;
   // Square-rooted so a favourite with ten times the plays leads, but doesn't drown out everyone else.
   seeds.forEach((seed) => { seed.weight = Math.sqrt(seed.weight / top); });
-  return { seeds, ownedArtists, ownedTracks };
+  return { seeds, ...ownership };
 }
 
 // Every lookup is tried; one artist Last.fm doesn't know shouldn't sink the rest. A rejected key stops everything.
-async function settleAll(items, lookup) {
+async function settleAll(items, lookup, onFailure) {
   const results = await Promise.allSettled(items.map(lookup));
   const failure = results.find((result) => result.status === "rejected");
-  if (failure && (failure.reason?.code === "bad-key" || results.every((result) => result.status === "rejected"))) throw failure.reason;
+  const rejectedKey = results.find(result => result.status === "rejected" && result.reason?.code === "bad-key");
+  if (rejectedKey) throw rejectedKey.reason;
+  if (failure) {
+    if (results.every(result => result.status === "rejected")) throw failure.reason;
+    onFailure(failure.reason);
+  }
   return results.map((result) => (result.status === "fulfilled" ? result.value : []));
 }
 
@@ -84,13 +137,15 @@ function diversify(entries, limit) {
   return picked;
 }
 
-async function discover({ songs, hiddenArtists = [], client, now = Date.now(), catalog, cachedArtwork, active = () => true, onProgress = () => {}, trace = () => {} }) {
+async function discover({ songs, taste: preparedTaste, onDegraded = () => {}, hiddenArtists = [], client, now = Date.now(), catalog, cachedArtwork, active = () => true, onProgress = () => {}, trace = () => {} }) {
   const hidden = notForMeTest([], hiddenArtists);
-  const taste = libraryTaste(songs, hidden, now);
+  const taste = preparedTaste || libraryTaste(songs, hidden, now);
+  let degraded;
+  const noteFailure = error => { degraded = error; onDegraded(); };
   if (!taste.seeds.length) return { status: "no-taste", generatedAt: now, seeds: [], artists: [], tracks: [] };
 
   const similarStart=performance.now();
-  const similar = await settleAll(taste.seeds, (seed) => client.similarArtists(seed.name));
+  const similar = await settleAll(taste.seeds, (seed) => client.similarArtists(seed.name), noteFailure);
   trace("similar-artists",{ms:Math.round(performance.now()-similarStart),count:taste.seeds.length});
   const artists = new Map();
   taste.seeds.forEach((seed, index) => {
@@ -107,7 +162,7 @@ async function discover({ songs, hiddenArtists = [], client, now = Date.now(), c
   const topTracks=new Array(Math.min(rankedArtists.length,TOP_TRACK_ARTISTS));
   const favouriteTracks=new Array(favourites.length);
   const completedArtists=new Set(),enrichedArtists=new Set();
-  const filter=(list,name)=>list.filter(track=>!hidden({artist:track.artist||name})&&!taste.ownedTracks.has(trackKey(track.artist||name,track.title))).map(track=>({...track,artist:track.artist||name}));
+  const filter=(list,name)=>list.filter(track=>!hidden({artist:track.artist||name})&&!taste.owns(track,track.artist||name)).map(track=>({...track,artist:track.artist||name}));
   const snapshot=(partial=false,raw=false)=>({
     status:"ready",generatedAt:now,seeds:taste.seeds.map(seed=>seed.name),
     artists:rankedArtists.flatMap((artist,index)=>partial&&!(raw?completedArtists:enrichedArtists).has(index)?[]:[{
@@ -167,7 +222,7 @@ async function discover({ songs, hiddenArtists = [], client, now = Date.now(), c
     topTracks[index]=await enrich(artist.name,tracks,"recommended");
     enrichedArtists.add(index);publish();
     return topTracks[index];
-  });
+  }, noteFailure);
   const favouriteJobs=settleAll(favourites,async seed=>{
     if(!active())return [];
     const index=favourites.indexOf(seed);
@@ -175,20 +230,25 @@ async function discover({ songs, hiddenArtists = [], client, now = Date.now(), c
     favouriteTracks[index]=tracks;armFirstDeadline();
     favouriteTracks[index]=await enrich(seed.name,tracks,"popular");
     publish();return favouriteTracks[index];
-  });
-  try{await Promise.all([rankedJobs,favouriteJobs]);return snapshot();}finally{clearTimeout(firstDeadline);}
+  }, noteFailure);
+  try{
+    await Promise.all([rankedJobs,favouriteJobs]);
+    const result=snapshot();
+    if(degraded&&!result.artists.length&&!result.tracks.length)throw degraded;
+    return result;
+  }finally{clearTimeout(firstDeadline);}
 }
 
 /** A saved result without anything you've since added to your library or marked "not for me". */
-function withoutOwned(result, { songs, hiddenArtists = [] }) {
+function withoutOwned(result, { songs, ownership, hiddenArtists = [] }) {
   if (result?.status !== "ready") return result;
   const hidden = notForMeTest([], hiddenArtists);
-  const { ownedArtists, ownedTracks } = libraryTaste(songs, hidden);
+  const { ownedArtists, owns } = ownership || libraryOwnership(songs);
   const keep = (artist) => !ownedArtists.has(key(artist)) && !hidden({ artist });
   return { ...result,
     artists: result.artists.filter((artist) => keep(artist.name))
-      .map((artist) => ({ ...artist, topTracks: artist.topTracks.filter((track) => !hidden({ artist: track.artist || artist.name }) && !ownedTracks.has(trackKey(track.artist, track.title))) })),
-    tracks: result.tracks.filter((track) => !ownedTracks.has(trackKey(track.artist, track.title)) && !hidden({ artist: track.artist })) };
+      .map((artist) => ({ ...artist, topTracks: artist.topTracks.filter((track) => !hidden({ artist: track.artist || artist.name }) && !owns(track, track.artist || artist.name)) })),
+    tracks: result.tracks.filter((track) => !owns(track) && !hidden({ artist: track.artist })) };
 }
 
 // Refresh may leave the same exact recommendation without a catalog match.
@@ -213,4 +273,4 @@ function reuseRecommendationArtwork(result,previous){
   };
   return {...result,artists:result.artists.map(artist=>({...artist,topTracks:artist.topTracks.map(reuse)})),tracks:result.tracks.map(reuse)};
 }
-module.exports = { discover, withoutOwned, libraryTaste, titleKey, reuseRecommendationArtwork };
+module.exports = { discover, withoutOwned, libraryTaste, libraryOwnership, titleKey, reuseRecommendationArtwork };

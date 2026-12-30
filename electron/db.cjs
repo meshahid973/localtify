@@ -3,6 +3,7 @@ const dailyMixes = require("./db/daily-mixes.cjs");
 const playEvents = require("./db/play-events.cjs");
 const { allTimeListeningCounts } = require("./analysis/listening-signals.cjs");
 const lyricsSelections = require("./db/lyrics-selections.cjs");
+const { assertSongPathAvailable } = require("./runtime/library-file-guard.cjs");
 const duplicateMerge = require("./db/duplicate-merge.cjs");
 const phoneSync = require("./db/phone-sync.cjs");
 const Database = require("better-sqlite3");
@@ -12,7 +13,7 @@ const path = require("node:path");
 const packageMetadata = require("../package.json");
 
 const APP_VERSION = String(packageMetadata?.version || "0.0.0");
-const SCHEMA_VERSION = 22;
+const SCHEMA_VERSION = 24;
 const BACKUP_KEEP_LIMIT = 8;
 
 let db = null;
@@ -34,6 +35,10 @@ const SONG_COLUMNS = {
   artist: "TEXT NOT NULL DEFAULT 'unknown artist'",
   album: "TEXT NOT NULL DEFAULT 'local files'",
   genre: "TEXT NOT NULL DEFAULT ''",
+  albumArtist: "TEXT",
+  track: "INTEGER",
+  disc: "INTEGER",
+  year: "TEXT",
   filePath: "TEXT UNIQUE NOT NULL",
   coverPath: "TEXT",
   coverSource: "TEXT NOT NULL DEFAULT 'none'",
@@ -129,25 +134,17 @@ function createMetaTables(database) {
 }
 
 function getStoredSchemaVersion(database) {
-  try {
-    if (tableExists(database, "database_version")) {
-      const row = database.prepare("SELECT version FROM database_version WHERE id = 1").get();
-      if (row && Number.isFinite(Number(row.version))) return Number(row.version);
-    }
-  } catch {
-    // ignore old/corrupt version table and rebuild below
+  const versions = [database.pragma("user_version", { simple: true })];
+  if (tableExists(database, "database_version")) {
+    versions.push(database.prepare("SELECT version FROM database_version WHERE id = 1").get()?.version);
   }
-
-  try {
-    if (tableExists(database, "schema_meta")) {
-      const row = database.prepare("SELECT value FROM schema_meta WHERE key = 'schemaVersion'").get();
-      const version = Number(row?.value || 0);
-      if (Number.isFinite(version)) return version;
-    }
-  } catch {
+  if (tableExists(database, "schema_meta")) {
+    versions.push(database.prepare("SELECT value FROM schema_meta WHERE key = 'schemaVersion'").get()?.value);
   }
-
-  return 0;
+  return Math.max(0, ...versions.filter(value => value != null).map(value => {
+    if (!Number.isSafeInteger(Number(value)) || Number(value) < 0) throw new Error("Unrecognized library schema version");
+    return Number(value);
+  }));
 }
 
 function setStoredSchemaVersion(database, version = SCHEMA_VERSION) {
@@ -172,9 +169,22 @@ function setStoredSchemaVersion(database, version = SCHEMA_VERSION) {
     .run(version, now, APP_VERSION);
 }
 
+function pathIndexes(database) {
+  const indexes = database.pragma("index_list(songs)");
+  const keys = database.prepare("SELECT name, coll FROM pragma_index_xinfo(?) WHERE key = 1");
+  return indexes.map(index => {
+    const parts = index.unique && !index.partial ? keys.all(index.name) : [];
+    return { ...index, pathCollation: parts.length === 1 && parts[0].name === "filePath" ? parts[0].coll : null };
+  });
+}
+
 function createSongsIndexes(database) {
+  const indexes = pathIndexes(database);
+  const named = indexes.find(index => index.name === "idx_songs_filePath");
+  const redundant = named?.pathCollation && indexes.some(index => index.origin === "u" && index.pathCollation === named.pathCollation);
+  if (redundant) database.exec("DROP INDEX idx_songs_filePath");
+  else if (!indexes.some(index => index.pathCollation)) database.exec("CREATE UNIQUE INDEX idx_songs_filePath ON songs(filePath)");
   database.exec(`
-    CREATE UNIQUE INDEX IF NOT EXISTS idx_songs_filePath ON songs(filePath);
     CREATE INDEX IF NOT EXISTS idx_songs_title ON songs(title);
     CREATE INDEX IF NOT EXISTS idx_songs_lastPlayed ON songs(lastPlayed);
     CREATE INDEX IF NOT EXISTS idx_songs_dateAdded ON songs(dateAdded DESC);
@@ -185,18 +195,9 @@ function createSongsIndexes(database) {
   `);
 }
 
-function createSongsTable(database) {
-  const columnSql = Object.entries(SONG_COLUMNS)
-    .map(([name, definition]) => `${name} ${definition}`)
-    .join(",\n      ");
-
-  database.exec(`
-    CREATE TABLE IF NOT EXISTS songs (
-      ${columnSql}
-    );
-  `);
-
-  createSongsIndexes(database);
+function createSongsTable(database, tableName = "songs") {
+  const columnSql = Object.entries(SONG_COLUMNS).map(([name, definition]) => name + " " + definition).join(", ");
+  database.exec(`CREATE TABLE ${tableName} (${columnSql})`);
 }
 
 function createSettingsTable(database) {
@@ -251,22 +252,6 @@ function pruneOldBackups(databasePath) {
   }
 }
 
-function checkpointDatabaseForBackup(database) {
-  const rows = database.pragma("wal_checkpoint(FULL)");
-  const row = Array.isArray(rows) ? rows[0] : rows;
-  const busy = Number(row?.busy || 0);
-  const logFrames = Number(row?.log || 0);
-  const checkpointedFrames = Number(row?.checkpointed || 0);
-
-  if (busy > 0 || checkpointedFrames < logFrames) {
-    throw new Error(
-      `database checkpoint incomplete before backup (busy=${busy}, checkpointed=${checkpointedFrames}, log=${logFrames})`
-    );
-  }
-
-  return { busy, logFrames, checkpointedFrames };
-}
-
 function verifyBackupDatabase(backupPath) {
   let verificationDb = null;
   try {
@@ -288,11 +273,10 @@ function backupDatabase(reason = "manual") {
 
   const stamp = new Date().toISOString().replace(/[:.]/g, "-");
   const safeReason = String(reason || "manual").replace(/[^a-z0-9_-]+/gi, "-").slice(0, 48) || "manual";
-  const backupPath = `${dbFilePath}.backup-${stamp}-${safeReason}.sqlite`;
+  const backupPath = `${dbFilePath}.backup-${stamp}-${safeReason}-${crypto.randomUUID()}.sqlite`;
 
   try {
-    checkpointDatabaseForBackup(database);
-    fs.copyFileSync(dbFilePath, backupPath);
+    database.prepare("VACUUM INTO ?").run(backupPath);
     verifyBackupDatabase(backupPath);
     pruneOldBackups(dbFilePath);
     return backupPath;
@@ -320,6 +304,11 @@ function asBoolInt(value) {
   return value === true || value === 1 || value === "1" || value === "true" ? 1 : 0;
 }
 
+function tagNumber(value) {
+  const number = Number(value);
+  return Number.isSafeInteger(number) && number > 0 ? number : null;
+}
+
 function normalizeOldSong(row) {
   const filePath = asText(row?.filePath ?? row?.file_path ?? row?.path ?? row?.url, "");
   if (!filePath) return null;
@@ -331,11 +320,15 @@ function normalizeOldSong(row) {
   const normalizedCoverPath = asText(row?.coverPath ?? row?.cover_path ?? row?.cover, "") || null;
 
   return {
-    id: asText(row?.id, crypto.randomUUID()),
-    title: asText(row?.title ?? row?.name, path.parse(filePath).name || "untitled"),
+    id: asText(row?.id, "") || crypto.randomUUID(),
+    title: asText(row?.title ?? row?.name, "") || path.parse(filePath).name || "untitled",
     artist: asText(row?.artist, "unknown artist"),
     album: asText(row?.album, "local files"),
     genre: asText(row?.genre ?? row?.genres, ""),
+    albumArtist: asText(row?.albumArtist ?? row?.album_artist, "") || null,
+    track: tagNumber(row?.track ?? row?.trackNumber),
+    disc: tagNumber(row?.disc ?? row?.discNumber),
+    year: /^\d{4}$/.test(String(row?.year ?? "")) ? String(row.year) : null,
     filePath,
     coverPath: normalizedCoverPath,
     coverSource: asText(row?.coverSource ?? row?.cover_source, normalizedCoverPath ? "unknown" : "none"),
@@ -344,7 +337,7 @@ function normalizeOldSong(row) {
     playCount: Math.max(0, Math.floor(asNumber(row?.playCount ?? row?.play_count, 0))),
     duration: normalizedDuration,
     durationMs: normalizedDurationMs,
-    dateAdded: asText(row?.dateAdded ?? row?.date_added, new Date().toISOString()),
+    dateAdded: asText(row?.dateAdded ?? row?.date_added, "") || new Date().toISOString(),
     lastPlayed: asText(row?.lastPlayed ?? row?.last_played, "") || null,
     volumeGain: asClampedNumber(row?.volumeGain ?? row?.volume_gain, 1, 0.2, 3),
     playbackPosition: Math.max(0, asNumber(row?.playbackPosition ?? row?.playback_position, 0)),
@@ -450,45 +443,38 @@ function addMissingColumns(database, tableName, columnMap) {
 }
 
 function rebuildSongsTable(database) {
-  const oldTable = `songs_old_${Date.now()}`;
-  database.exec(`ALTER TABLE songs RENAME TO ${oldTable}`);
-  createSongsTable(database);
-
-  const rows = database.prepare(`SELECT * FROM ${oldTable}`).all();
-  const insert = database.prepare(`
-    INSERT OR IGNORE INTO songs (
-      id, title, artist, album, genre, filePath, coverPath, coverSource, coverUpdatedAt, liked, playCount,
-      duration, durationMs, dateAdded, lastPlayed, volumeGain, playbackPosition, customVolume,
-      sourceType, sourceTrackId, sourceUrl, sourceProvider, sourceProviderUrl, sourceMatchScore
-    ) VALUES (
-      @id, @title, @artist, @album, @genre, @filePath, @coverPath, @coverSource, @coverUpdatedAt, @liked, @playCount,
-      @duration, @durationMs, @dateAdded, @lastPlayed, @volumeGain, @playbackPosition, @customVolume,
-      @sourceType, @sourceTrackId, @sourceUrl, @sourceProvider, @sourceProviderUrl, @sourceMatchScore
-    )
-  `);
-
-  let repaired = 0;
-  for (const row of rows) {
+  const replacement = "songs_rebuild";
+  const objects = database.prepare("SELECT sql FROM sqlite_schema WHERE tbl_name = 'songs' AND type IN ('index', 'trigger') AND sql IS NOT NULL").all();
+  createSongsTable(database, replacement);
+  const columns = Object.keys(SONG_COLUMNS);
+  const insert = database.prepare(`INSERT INTO ${replacement} (${columns.join(", ")}) VALUES (${columns.map(key => "@" + key).join(", ")})`);
+  for (const row of database.prepare("SELECT * FROM songs").all()) {
     const song = normalizeOldSong(row);
-    if (!song) {
-      repaired += 1;
-      continue;
-    }
-
-    try {
-      insert.run(song);
-    } catch {
-      repaired += 1;
-    }
+    if (!song) throw new Error("A legacy song has no recoverable file path; the migration was rolled back");
+    insert.run(song);
   }
+  // Never rename the parent out from under its children: SQLite rewrites their references.
+  database.exec(`DROP TABLE songs; ALTER TABLE ${replacement} RENAME TO songs`);
+  for (const { sql } of objects) database.exec(sql);
+}
 
-  database.exec(`DROP TABLE IF EXISTS ${oldTable}`);
-  // Index names are database-global in SQLite. During a table rebuild the
-  // renamed legacy table can temporarily retain the old index names, causing
-  // CREATE INDEX IF NOT EXISTS to skip indexes for the new table. Recreate
-  // them after the legacy table (and its indexes) are gone.
-  createSongsIndexes(database);
-  return repaired;
+function restoreLegacySongReferences(database) {
+  for (const table of ["play_events", "song_analysis", "lyrics_selections"]) {
+    const foreignKeys = database.pragma(`foreign_key_list(${table})`);
+    const broken = foreignKeys.find(key => key.from === "songId" && key.to === "id" && /^songs_old_\d+$/.test(key.table));
+    if (!broken) continue;
+    if (tableExists(database, broken.table)) throw new Error("A previous migration left two song tables; inspect the backup before continuing");
+    const schema = database.prepare("SELECT sql FROM sqlite_schema WHERE type = 'table' AND name = ?").get(table).sql;
+    const corrected = schema.replace(/(\bREFERENCES\s+)["`\[]?(songs_old_\d+)["`\]]?(?=\s*\()/ig,
+      (match, prefix, target) => target === broken.table ? prefix + "songs" : match);
+    if (corrected === schema) throw new Error("Unrecognized legacy song reference in " + table);
+    const objects = database.prepare("SELECT sql FROM sqlite_schema WHERE tbl_name = ? AND type IN ('index','trigger') AND sql IS NOT NULL").all(table);
+    const original = "original_" + table;
+    database.exec(`ALTER TABLE ${table} RENAME TO ${original}`);
+    database.exec(corrected);
+    database.exec(`INSERT INTO ${table} SELECT * FROM ${original}; DROP TABLE ${original}`);
+    for (const { sql } of objects) database.exec(sql);
+  }
 }
 
 function repairBrokenRows(database) {
@@ -566,12 +552,8 @@ function repairBrokenRows(database) {
 
     if (!changed) continue;
 
-    try {
-      update.run(normalized);
-      repaired += 1;
-    } catch {
-      repaired += 1;
-    }
+    update.run(normalized);
+    repaired += 1;
   }
 
   return repaired;
@@ -580,6 +562,7 @@ function repairBrokenRows(database) {
 function migrateSongsTable(database) {
   if (!tableExists(database, "songs")) {
     createSongsTable(database);
+    createSongsIndexes(database);
     return { rebuilt: false, addedColumns: [] };
   }
 
@@ -595,22 +578,14 @@ function migrateSongsTable(database) {
     columns.includes("path");
 
   if (mustRebuild) {
-    const repairedRows = rebuildSongsTable(database);
-    return { rebuilt: true, repairedRows, addedColumns: [] };
+    rebuildSongsTable(database);
+    createSongsIndexes(database);
+    return { rebuilt: true, addedColumns: [] };
   }
 
   const addedColumns = addMissingColumns(database, "songs", SONG_COLUMNS);
 
-  database.exec(`
-    CREATE UNIQUE INDEX IF NOT EXISTS idx_songs_filePath ON songs(filePath);
-    CREATE INDEX IF NOT EXISTS idx_songs_title ON songs(title);
-    CREATE INDEX IF NOT EXISTS idx_songs_lastPlayed ON songs(lastPlayed);
-    CREATE INDEX IF NOT EXISTS idx_songs_dateAdded ON songs(dateAdded DESC);
-    CREATE INDEX IF NOT EXISTS idx_songs_sourceType ON songs(sourceType);
-    CREATE INDEX IF NOT EXISTS idx_songs_sourceTrackId ON songs(sourceTrackId);
-    CREATE INDEX IF NOT EXISTS idx_songs_coverSource ON songs(coverSource);
-    CREATE INDEX IF NOT EXISTS idx_songs_genre ON songs(genre);
-  `);
+  createSongsIndexes(database);
 
   return { rebuilt: false, addedColumns };
 }
@@ -647,11 +622,18 @@ function migratePlaylistsTables(database) {
   return [...playlistAdded, ...playlistSongAdded];
 }
 
-function runMigrations(database) {
-  createMetaTables(database);
-
+function runMigrations(database, options = {}) {
+  const tables = new Set(database.prepare("SELECT name FROM sqlite_schema WHERE type = 'table'").all().map(row => row.name));
   const previousVersion = getStoredSchemaVersion(database);
-  const shouldBackup = previousVersion !== SCHEMA_VERSION || !tableExists(database, "songs") || !tableExists(database, "settings") || !tableExists(database, "playlists") || !tableExists(database, "playlist_songs") || !tableExists(database, "play_events") || !tableExists(database, "song_analysis") || !tableExists(database, "daily_mixes") || !tableExists(database, "lyrics_selections") || !tableExists(database, "phone_sync_receipts") || !tableExists(database, "phone_like_clock");
+  const requiredTables = ["schema_meta", "database_version", "songs", "settings", "playlists", "playlist_songs", "play_events", "song_analysis", "daily_mixes", "lyrics_selections", "phone_sync_receipts", "phone_like_clock", "song_redirects"];
+  const shapeIsCurrent = previousVersion === SCHEMA_VERSION && requiredTables.every(name => tables.has(name)) &&
+    Boolean(database.prepare("SELECT 1 FROM schema_meta WHERE key='libraryId' AND value<>''").get()) &&
+    pathIndexes(database).some(index => index.pathCollation) &&
+    [[ "songs", SONG_COLUMNS ], [ "settings", SETTINGS_COLUMNS ], [ "playlists", PLAYLIST_COLUMNS ], [ "playlist_songs", PLAYLIST_SONG_COLUMNS ]].every(([name, required]) => {
+      const columns = new Set(getTableColumns(database, name));
+      return Object.keys(required).every(key => columns.has(key));
+    });
+  const shouldBackup = !shapeIsCurrent && tables.size > 0;
 
   lastMigrationReport = {
     ok: true,
@@ -664,6 +646,8 @@ function runMigrations(database) {
     errors: []
   };
 
+  if (shapeIsCurrent) return;
+
   if (shouldBackup) {
     try {
       lastMigrationReport.backupPath = backupDatabase("migration");
@@ -675,6 +659,19 @@ function runMigrations(database) {
   }
 
   const tx = database.transaction(() => {
+    if (getStoredSchemaVersion(database) > SCHEMA_VERSION) throw new Error("Library was upgraded by a newer Localtify version");
+    createMetaTables(database);
+    const storedLibraryId = database.prepare("SELECT value FROM schema_meta WHERE key='libraryId'").get()?.value;
+    if (!storedLibraryId) {
+      let legacy = null;
+      // Only the existing local database is eligible to adopt its legacy sidecar. A restored or new DB must not claim it.
+      if (options.adoptLegacyPairing && previousVersion > 0 && previousVersion < SCHEMA_VERSION && tables.has("songs") && tables.has("phone_sync_receipts")) {
+        try { legacy = phoneSync.legacyPairingBinding(JSON.parse(fs.readFileSync(path.join(path.dirname(dbFilePath),"phone-sync.json"),"utf8"))); }
+        catch { /* An absent or invalid sidecar cannot establish ownership. */ }
+      }
+      database.prepare("INSERT INTO schema_meta (key,value) VALUES ('libraryId',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE schema_meta.value=''").run(legacy?.libraryId || crypto.randomUUID());
+      if (legacy && !legacy.libraryId) database.prepare("INSERT OR REPLACE INTO schema_meta (key,value) VALUES ('legacyPairingFingerprint',?)").run(legacy.fingerprint);
+    }
     const songMigration = migrateSongsTable(database);
     const settingsAdded = migrateSettingsTable(database);
     const playlistAdded = migratePlaylistsTables(database);
@@ -683,36 +680,53 @@ function runMigrations(database) {
     dailyMixes.createDailyMixesTable(database);
     lyricsSelections.createLyricsSelectionsTable(database);
     phoneSync.createPhoneSyncTable(database);
+    duplicateMerge.createSongRedirectsTable(database);
+    restoreLegacySongReferences(database);
     lastMigrationReport.addedColumns = [
       ...songMigration.addedColumns,
       ...settingsAdded.map((name) => `settings.${name}`),
       ...playlistAdded
     ];
-    lastMigrationReport.repairedRows += songMigration.repairedRows || 0;
     lastMigrationReport.repairedRows += repairBrokenRows(database);
+    if (lastMigrationReport.errors.length) throw new Error("Could not complete database migration: " + lastMigrationReport.errors.join("; "));
+    if (database.prepare("PRAGMA foreign_key_check").get()) throw new Error("Library references would be lost; the migration was rolled back");
     setStoredSchemaVersion(database, SCHEMA_VERSION);
   });
 
   try {
-    tx();
+    database.pragma("foreign_keys = OFF");
+    database.pragma("legacy_alter_table = ON");
+    tx.immediate();
   } catch (error) {
     lastMigrationReport.ok = false;
     lastMigrationReport.errors.push(error?.stack || error?.message || String(error));
     throw error;
+  } finally {
+    database.pragma("legacy_alter_table = OFF");
+    database.pragma("foreign_keys = ON");
   }
 }
 
-function initDatabase(databasePath) {
-  dbFilePath = databasePath;
+function initDatabase(databasePath, options = {}) {
   fs.mkdirSync(path.dirname(databasePath), { recursive: true });
-
-  db = new Database(databasePath);
-  db.pragma("journal_mode = WAL");
-  db.pragma("foreign_keys = ON");
-  db.pragma("busy_timeout = 5000");
-
-  runMigrations(db);
-  return db;
+  const existed = fs.existsSync(databasePath);
+  const connection = new Database(databasePath);
+  const previous = { db, dbFilePath };
+  try {
+    const version = getStoredSchemaVersion(connection);
+    if (version > SCHEMA_VERSION) throw new Error(`This library uses schema ${version}. Open it with a newer Localtify version.`);
+    connection.pragma("journal_mode = WAL");
+    connection.pragma("foreign_keys = ON");
+    connection.pragma("busy_timeout = 5000");
+    db = connection;
+    dbFilePath = databasePath;
+    runMigrations(connection, {...options, adoptLegacyPairing: existed && options.adoptLegacyPairing === true});
+    return connection;
+  } catch (error) {
+    connection.close();
+    ({ db, dbFilePath } = previous);
+    throw error;
+  }
 }
 
 function rowToSong(row) {
@@ -767,6 +781,19 @@ function getSongs() {
   return songs;
 }
 
+let nextConnectionId = 0;
+const revisions = new WeakMap();
+function getSongsRevision() {
+  const database = ensureDb();
+  let state = revisions.get(database);
+  if (!state) {
+    state = { id: ++nextConnectionId, read: database.prepare("SELECT total_changes() AS local, data_version AS external FROM pragma_data_version") };
+    revisions.set(database, state);
+  }
+  const { local, external } = state.read.get();
+  return `${state.id}:${local}:${external}`;
+}
+
 function getCoverCandidates(limit = 600) {
   return songReads(ensureDb()).coverCandidates.all(Math.max(1, Math.min(1000, Number(limit) || 600)));
 }
@@ -789,19 +816,24 @@ function insertSongs(songs) {
   const list = Array.isArray(songs) ? songs : [];
 
   if (!list.length) return 0;
+  for (const input of list) assertSongPathAvailable(input?.filePath);
   const cached = songInsertTransactions.get(database);
   if (cached) return cached(list);
   const stmt = database.prepare(`
     INSERT INTO songs (
-      id, title, artist, album, genre, filePath, coverPath, coverSource, coverUpdatedAt, liked, playCount,
+      id, title, artist, album, genre, albumArtist, track, disc, year, filePath, coverPath, coverSource, coverUpdatedAt, liked, playCount,
       duration, durationMs, dateAdded, lastPlayed, volumeGain, playbackPosition, customVolume,
       sourceType, sourceTrackId, sourceUrl, sourceProvider, sourceProviderUrl, sourceMatchScore
     ) VALUES (
-      @id, @title, @artist, @album, @genre, @filePath, @coverPath, @coverSource, @coverUpdatedAt, @liked, @playCount,
+      @id, @title, @artist, @album, @genre, @albumArtist, @track, @disc, @year, @filePath, @coverPath, @coverSource, @coverUpdatedAt, @liked, @playCount,
       @duration, @durationMs, @dateAdded, @lastPlayed, @volumeGain, @playbackPosition, @customVolume,
       @sourceType, @sourceTrackId, @sourceUrl, @sourceProvider, @sourceProviderUrl, @sourceMatchScore
     )
     ON CONFLICT(filePath) DO UPDATE SET
+      albumArtist = COALESCE(songs.albumArtist, excluded.albumArtist),
+      track = COALESCE(songs.track, excluded.track),
+      disc = COALESCE(songs.disc, excluded.disc),
+      year = COALESCE(songs.year, excluded.year),
       title = CASE
         WHEN songs.title IS NULL OR TRIM(songs.title) = '' THEN excluded.title
         ELSE songs.title
@@ -861,6 +893,7 @@ function insertSongs(songs) {
       END
   `);
 
+  const clearRedirect = database.prepare("DELETE FROM song_redirects WHERE removedId=? AND EXISTS (SELECT 1 FROM songs WHERE id=?)");
   const tx = database.transaction((items) => {
     let changed = 0;
 
@@ -870,6 +903,7 @@ function insertSongs(songs) {
 
       try {
         const result = stmt.run(song);
+        clearRedirect.run(song.id,song.id);
         changed += result.changes;
       } catch (error) {
         lastMigrationReport.errors.push(`skipped bad song: ${error?.message || error}`);
@@ -896,6 +930,7 @@ function relinkSongPaths(items) {
     let changed = 0;
     for (const item of entries) {
       if (!item?.id || !item?.oldPath || !item?.newPath) throw new Error("invalid relink entry");
+      assertSongPathAvailable(item.newPath);
       const result = statement.run(item.newPath, item.id, item.oldPath);
       if (result.changes !== 1) throw new Error("song location changed during relink: " + item.id);
       changed += result.changes;
@@ -933,6 +968,10 @@ function patchSong(id, patch) {
     "artist",
     "album",
     "genre",
+    "albumArtist",
+    "track",
+    "disc",
+    "year",
     "coverPath",
     "coverSource",
     "coverUpdatedAt",
@@ -959,7 +998,10 @@ function patchSong(id, patch) {
 
   for (const [key, value] of entries) {
 
-    if (key === "liked") values.push(asBoolInt(value));
+    if (key === "track" || key === "disc") values.push(tagNumber(value));
+    else if (key === "albumArtist") values.push(asText(value, "") || null);
+    else if (key === "year") values.push(/^\d{4}$/.test(String(value ?? "")) ? String(value) : null);
+    else if (key === "liked") values.push(asBoolInt(value));
     else if (key === "playCount") values.push(Math.max(0, Math.floor(asNumber(value, 0))));
     else if (key === "duration" || key === "durationMs" || key === "playbackPosition" || key === "sourceMatchScore") values.push(Math.max(0, asNumber(value, 0)));
     else if (key === "volumeGain") values.push(asClampedNumber(value, 1, 0.2, 3));
@@ -1154,7 +1196,7 @@ function savePlaylists(playlists, expected, finishMigration = false) {
 function repairDatabaseNow() {
   const database = ensureDb();
   const backupPath = backupDatabase("pre-repair");
-  const repairedRows = repairBrokenRows(database);
+  const repairedRows = database.transaction(() => repairBrokenRows(database)).immediate();
   lastMigrationReport.repairedRows += repairedRows;
   return { ...getDatabaseStatus(), repairBackupPath: backupPath };
 }
@@ -1183,11 +1225,21 @@ function getDatabaseStatus() {
 }
 
 module.exports = {
+  getSongsRevision,
+  getLibraryIdentity: () => {
+    const id = ensureDb().prepare("SELECT value FROM schema_meta WHERE key='libraryId'").get()?.value;
+    if (typeof id !== "string" || !id) throw new Error("Library identity is not initialized");
+    return id;
+  },
+  getLegacyPairingFingerprint: () => ensureDb().prepare("SELECT value FROM schema_meta WHERE key='legacyPairingFingerprint'").get()?.value ?? null,
+  clearLegacyPairingFingerprint: () => ensureDb().prepare("DELETE FROM schema_meta WHERE key='legacyPairingFingerprint'").run(),
   applyPhoneSyncBatch: (deviceId, sequence, digest, apply) => phoneSync.applyPhoneSyncBatch(ensureDb(), deviceId, sequence, digest, apply),
   readLikeClock: (songId) => phoneSync.readLikeClock(ensureDb(), songId),
   writeLikeClock: (songId, changedAt) => phoneSync.writeLikeClock(ensureDb(), songId, changedAt),
+  listSongRedirects: () => duplicateMerge.listSongRedirects(ensureDb()),
+  resolveSongRedirect: (id) => duplicateMerge.resolveSongRedirect(ensureDb(), id),
   mergeDuplicateSongs: (merges) => duplicateMerge.mergeDuplicateSongs(ensureDb(), merges),
-  getAudioProfiles: (modelId, analyzerVersion) => duplicateMerge.listAudioProfiles(ensureDb(), modelId, analyzerVersion),
+  getAudioProfiles: (modelId, analyzerVersion, ids) => duplicateMerge.listAudioProfiles(ensureDb(), modelId, analyzerVersion, ids),
   getLyricsSelection: (songId) => lyricsSelections.readLyricsSelection(ensureDb(), songId),
   saveLyricsSelection: (songId, id, result) => lyricsSelections.saveLyricsSelection(ensureDb(), songId, id, result),
   saveLyricsOffset: (songId, offsetMs) => lyricsSelections.saveLyricsOffset(ensureDb(), songId, offsetMs),

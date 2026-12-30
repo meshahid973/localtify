@@ -124,11 +124,14 @@ test("metadata preview keeps original repair semantics without allocating unchan
 
 
 test("library normalization retains Japanese tags and backend artwork identities", () => {
-  const raw={id:"jp",title:"夜に駆ける",artist:"ヨアソビ",album:"群青",filePath:"/music/夜に駆ける.flac",coverThumbUrl:"localtify-media://thumb",coverFullUrl:"localtify-media://full",sourceTrackId:"original",duration:200};
+  const raw={id:"jp",title:"夜に駆ける",artist:"ヨアソビ",album:"群青",albumArtist:"アンソロジー",track:7,disc:2,year:"2021",filePath:"/music/夜に駆ける.flac",coverThumbUrl:"localtify-media://thumb",coverFullUrl:"localtify-media://full",sourceTrackId:"original",duration:200};
   const song=exports.sanitizeSongRecord(raw,0);
   assert.equal(song.title,raw.title);
   assert.equal(song.artist,raw.artist);
   assert.equal(song.album,raw.album);
+  assert.deepEqual([song.albumArtist,song.disc,song.track,song.year],[raw.albumArtist,2,7,"2021"]);
+  const missing=exports.sanitizeSongRecord({...raw,albumArtist:"",disc:-1,track:0,year:"unknown"},0);
+  assert.deepEqual([missing.albumArtist,missing.disc,missing.track,missing.year],[null,null,null,null]);
   assert.equal(song.coverThumbUrl,raw.coverThumbUrl);
   assert.equal(song.coverFullUrl,raw.coverFullUrl);
   assert.equal(song.sourceTrackId,raw.sourceTrackId);

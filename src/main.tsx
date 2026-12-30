@@ -20,12 +20,15 @@ import "./shared/ui/controls.css";
 /* Performance overrides intentionally stay last in the renderer cascade. */
 import "./features/shell/performance.css";
 
-const render = () => ReactDOM.createRoot(document.getElementById("root")!).render(
-  <AppErrorBoundary>
-    <App />
-  </AppErrorBoundary>
-);
+const root = ReactDOM.createRoot(document.getElementById("root")!);
+const render = () => root.render(<AppErrorBoundary><App /></AppErrorBoundary>);
 
-// The Android app has no Electron preload; its bridge loads first, and only there.
-if (isAndroidApp()) void import("./platform/android").then((android) => android.installAndroidBridge()).then(render);
-else render();
+if (isAndroidApp()) {
+  void import("./platform/android").then(android => android.installAndroidBridge()).then(render).catch(() => {
+    root.render(<main className="appCrashBoundary" role="alert"><section className="appCrashCard">
+      <h1>Couldn’t open your phone library</h1>
+      <p>Your saved data has not been cleared. Check device storage and try again.</p>
+      <button type="button" className="appCrashPrimary" onClick={() => window.location.reload()}>Retry</button>
+    </section></main>);
+  });
+} else render();

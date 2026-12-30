@@ -1,12 +1,33 @@
-import type { DuplicateMerge, DuplicateSet } from "./duplicates.types";
+import type { DuplicateGroup, DuplicateMerge, DuplicateSet } from "./duplicates.types";
 
 /** What the user picked for each set: a copy (album sets) or a song (single-track sets). Unlisted sets are skipped. */
 export type DuplicateChoices = Map<string, string>;
 
+export function recommendedChoice(set: DuplicateSet) {
+  return set.kind === "album" ? set.recommendedCopy : set.groups[0].keepId;
+}
+
+export function directRemovals(group: DuplicateGroup, keep: DuplicateGroup["songs"][number]) {
+  const ranges = keep.matchRanges;
+  return group.songs.filter((song) => {
+    if (song.id === keep.id) return false;
+    if (!ranges) return true;
+    if (song.matchIndex === undefined) return false;
+    let low = 0, high = ranges.length / 2;
+    while (low < high) {
+      const mid = Math.floor((low + high) / 2);
+      if (song.matchIndex < ranges[mid * 2]) high = mid;
+      else if (song.matchIndex > ranges[mid * 2 + 1]) low = mid + 1;
+      else return true;
+    }
+    return false;
+  }).map((song) => song.id);
+}
+
 /** The copy or song each set keeps by default. */
 export function defaultChoices(sets: readonly DuplicateSet[]): DuplicateChoices {
   return new Map(sets.filter((set) => set.groups.every((group) => group.confidence !== "metadata"))
-    .map((set) => [set.id, set.kind === "album" ? set.recommendedCopy : set.groups[0].keepId]));
+    .map((set) => [set.id, recommendedChoice(set)]));
 }
 
 /**
@@ -20,7 +41,7 @@ export function buildMerges(sets: readonly DuplicateSet[], choices: DuplicateCho
     if (!choice) continue;
     for (const group of set.groups) {
       const keep = group.songs.find((song) => song.id === choice || song.copyKey === choice) || group.songs[0];
-      merges.push({ keepId: keep.id, removeIds: group.songs.filter((song) => song.id !== keep.id).map((song) => song.id) });
+      merges.push({ keepId: keep.id, removeIds: directRemovals(group, keep) });
     }
   }
   return merges;

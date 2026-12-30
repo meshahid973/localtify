@@ -8,11 +8,17 @@ function createDatabaseRepositories(databaseModule) {
   return Object.freeze({
     sync: Object.freeze({
       applyBatch: requireFunction(databaseModule, "applyPhoneSyncBatch"),
+      legacyPairingFingerprint: requireFunction(databaseModule,"getLegacyPairingFingerprint"),
+      clearLegacyPairingFingerprint: requireFunction(databaseModule,"clearLegacyPairingFingerprint"),
+      libraryIdentity: requireFunction(databaseModule, "getLibraryIdentity"),
+      listSongRedirects: requireFunction(databaseModule, "listSongRedirects"),
+      resolveSongRedirect: requireFunction(databaseModule, "resolveSongRedirect"),
       likeClock: requireFunction(databaseModule, "readLikeClock"),
       setLikeClock: requireFunction(databaseModule, "writeLikeClock")
     }),
     songs: Object.freeze({
       list: requireFunction(databaseModule, "getSongs"),
+      revision: requireFunction(databaseModule, "getSongsRevision"),
       coverCandidates: requireFunction(databaseModule, "getCoverCandidates"),
       get: requireFunction(databaseModule, "getSong"),
       insertMany: requireFunction(databaseModule, "insertSongs"),

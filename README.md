@@ -37,11 +37,11 @@ See the [Android installation and pairing guide](docs/android.md) for building a
 
 ## Development
 
-Use Node.js 22, npm, and Git.
+Use Node.js 22.22.2 or later in the 22 LTS line (or Node.js 24.15+), npm, and Git.
 
 ~~~bash
 git clone https://github.com/meshahid973/localtify.git
-cd localitfy
+cd localtify
 npm ci
 npm run dev
 ~~~

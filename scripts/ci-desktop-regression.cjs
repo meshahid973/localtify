@@ -528,9 +528,10 @@ server.listen(5173,async()=>{
         const modal=document.querySelector('.playlistPickerModal'), list=modal.querySelector('.playlistPickerList'), button=modal.querySelector('.playlistPickerCreate button');
         list.scrollIntoView({block:'nearest'}); const listRect=list.getBoundingClientRect();
         button.scrollIntoView({block:'nearest'});const rect=button.getBoundingClientRect(), clip=modal.getBoundingClientRect();
-        return {listHeight:listRect.height,reachable:rect.top>=clip.top-1&&rect.bottom<=clip.bottom+1&&rect.bottom<=innerHeight+1&&rect.left>=0&&rect.right<=innerWidth+1,artwork:list.querySelector('.playlistPickerCollage').getBoundingClientRect().width};
+        const wrap = modal.closest('.playlistPickerWrap'), bounds = wrap.getBoundingClientRect(), css = getComputedStyle(wrap);
+        return {fitsInsets:Math.abs(bounds.top - parseFloat(css.top)) <= 1 && Math.abs(bounds.bottom - (innerHeight - parseFloat(css.bottom))) <= 1,listHeight:listRect.height,reachable:rect.top>=clip.top-1&&rect.bottom<=clip.bottom+1&&rect.bottom<=innerHeight+1&&rect.left>=0&&rect.right<=innerWidth+1,artwork:list.querySelector('.playlistPickerCollage').getBoundingClientRect().width};
       })()`);
-      assert.ok(geometry.listHeight>=60&&geometry.reachable&&geometry.artwork<=50,"playlist picker geometry "+JSON.stringify(geometry));
+      assert.ok(geometry.fitsInsets&&geometry.listHeight>=60&&geometry.reachable&&geometry.artwork<=50,"playlist picker geometry "+JSON.stringify(geometry));
     }
     await win.webContents.executeJavaScript(`(()=>{const input=document.querySelector('.playlistPickerModal input[type=search]');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value").set.call(input,"no matching qa playlist 123");input.dispatchEvent(new Event("input",{bubbles:true}));})()`);
     await until(()=>win.webContents.executeJavaScript("document.querySelector('.playlistPickerModal').textContent.includes('No matching playlists')"),"playlist picker search");
@@ -975,10 +976,13 @@ server.listen(5173,async()=>{
             assert.equal(analyticsAppearance.iconOnly,"true","Analytics options are an icon-only control");
             assert.equal(analyticsAppearance.menuIcons,1,"Analytics options do not render a redundant chevron");
             assert.equal(await win.webContents.executeJavaScript("document.querySelectorAll('section[data-slot=\"line-chart\"] table tbody tr').length"),Math.max(calendar.byBucket.length,calendar.comparison.byBucket.length),"accessible chart preserves the full current and previous UTC months");
-            await win.webContents.executeJavaScript("(()=>{const button=[...document.querySelectorAll('button')].find(b=>b.getAttribute('aria-label')==='Previous period');button?.click();})()");
-            await until(()=>win.webContents.executeJavaScript("document.querySelector('.analyticsV4PeriodNav span')?.textContent.includes('October')"),"historic calendar navigation");
             const previous=await win.webContents.executeJavaScript("window.localitfy.getListeningCalendarSummary({range:'month',offset:1})");
-            assert.equal(await win.webContents.executeJavaScript("document.querySelectorAll('section[data-slot=\"line-chart\"] table tbody tr').length"),Math.max(previous.byBucket.length,previous.comparison.byBucket.length),"historical comparison retains both UTC calendars");
+            assert.ok(previous.startAt < calendar.startAt && previous.endAt === calendar.startAt,"previous summary covers the adjacent UTC month");
+            const previousLabel=new Intl.DateTimeFormat("en",{month:"long",year:"numeric",timeZone:"UTC"}).format(new Date(previous.startAt));
+            const previousRows=Math.max(previous.byBucket.length,previous.comparison.byBucket.length);
+            await win.webContents.executeJavaScript("(()=>{const button=[...document.querySelectorAll('button')].find(b=>b.getAttribute('aria-label')==='Previous period');button?.click();})()");
+            await until(()=>win.webContents.executeJavaScript(`document.querySelector('.analyticsV4PeriodNav span')?.textContent === ${JSON.stringify(previousLabel)} && document.querySelectorAll('section[data-slot="line-chart"] table tbody tr').length === ${previousRows}`),"historic calendar navigation");
+            assert.equal(await win.webContents.executeJavaScript("document.querySelectorAll('section[data-slot=\"line-chart\"] table tbody tr').length"),previousRows,"historical comparison retains both UTC calendars");
           }
           const geometry=await win.webContents.executeJavaScript(`(()=>{
             const page=document.querySelector('.pageTransition[data-view="${view}"]');
@@ -997,8 +1001,14 @@ server.listen(5173,async()=>{
             return geometry;
           })()`);
           assert.ok(geometry.width>0&&geometry.scroll<=geometry.width+3,"page overflow "+view+" "+mode+" "+JSON.stringify(geometry));
-          if(view==="artists") {
-            await until(()=>win.webContents.executeJavaScript(`(()=>{const covers=[...document.querySelectorAll(".artistCard .coverImage")].filter(img=>{const r=img.getBoundingClientRect();return r.width>0&&r.height>0&&r.bottom>0&&r.top<window.innerHeight});return covers.length>0&&covers.every(img=>img.complete&&img.naturalWidth>0&&img.classList.contains("isLoaded"))})()`).catch(()=>false),"visible artist fixture artwork "+mode+" "+width,10000);
+          const artworkSelector = {home:".homeFeatureArt", artists:".artistCard",library:".libraryPage .songArt"}[view];
+          if(artworkSelector) {
+            await until(()=>win.webContents.executeJavaScript(`(()=>{
+              const visible=[...document.querySelectorAll("${artworkSelector} .coverImage")].filter(img=>{
+                const r=img.getBoundingClientRect();return r.width>0 && r.height>0 && r.bottom>0 && r.top<innerHeight && r.right>0 && r.left<innerWidth;
+              });
+              return visible.length>0 && visible.every(img=>img.complete && img.naturalWidth>0 && img.classList.contains("isLoaded"));
+            })()`).catch(()=>false),"decoded visible "+view+" artwork "+mode+" "+width,10000);
           }
           if((width===1280 || width===1920) && view==="home"){
             const volumeGeometry=await win.webContents.executeJavaScript(`(()=>{
@@ -1025,7 +1035,7 @@ server.listen(5173,async()=>{
           await screenshot(win,view+"-"+mode+"-"+width);
         }
         await win.webContents.executeJavaScript("document.querySelector('.playerLyricsButton').click()");
-        await until(()=>win.webContents.executeJavaScript(`(()=>{const panel=document.querySelector(".lyricsView");if(!panel||document.querySelector(".appCrashBoundary"))return false;const rect=panel.getBoundingClientRect();return rect.width>0&&rect.height>0&&Number(getComputedStyle(panel).opacity)>=0.99})()`).catch(()=>false),"visible lyrics "+mode+" "+width);
+        await until(()=>win.webContents.executeJavaScript(`(()=>{const panel=document.querySelector(".lyricsView");if(!panel?.querySelector(".lyricsLine")||document.querySelector(".appCrashBoundary"))return false;const rect=panel.getBoundingClientRect();return rect.width>0&&rect.height>0&&Number(getComputedStyle(panel).opacity)>=0.99})()`).catch(()=>false),"settled local lyrics "+mode+" "+width);
         await screenshot(win,"lyrics-"+mode+"-"+width);
         await win.webContents.executeJavaScript("document.querySelector('.lyricsView button[aria-label=\"close lyrics\"]').click()");
         await until(()=>win.webContents.executeJavaScript("!document.querySelector('.lyricsView')").catch(()=>false),"close lyrics");

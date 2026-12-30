@@ -44,8 +44,8 @@ test("window normalization is owned outside main", () => {
 });
 
 test("database repositories preserve the existing database API", () => {
-  const names = ["getLyricsSelection", "saveLyricsSelection", "saveLyricsOffset", "clearLyricsSelection", "getSongAnalysis", "saveSongAnalysis", "clearSongAnalysis", "clearListeningHistory", "getListeningCounts", "getListeningSummary", "getListeningCalendarSummary", "recordPlayEvent", "listPlayEvents", "getSongs", "getCoverCandidates", "getSong", "insertSongs", "patchSong", "relinkSongPaths", "mergeDuplicateSongs", "getAudioProfiles", "deleteSong", "clearLibrary", "getSettings", "saveSettings", "getPlaylists", "savePlaylists", "initDatabase", "backupDatabase", "repairDatabaseNow", "getDatabaseStatus"];
-  names.push("applyPhoneSyncBatch", "readLikeClock", "writeLikeClock");
+  const names = ["getLyricsSelection", "saveLyricsSelection", "saveLyricsOffset", "clearLyricsSelection", "getSongAnalysis", "saveSongAnalysis", "clearSongAnalysis", "clearListeningHistory", "getListeningCounts", "getListeningSummary", "getListeningCalendarSummary", "recordPlayEvent", "listPlayEvents", "getSongs", "getSongsRevision", "getCoverCandidates", "getSong", "insertSongs", "patchSong", "relinkSongPaths", "mergeDuplicateSongs", "getAudioProfiles", "deleteSong", "clearLibrary", "getSettings", "saveSettings", "getPlaylists", "savePlaylists", "initDatabase", "backupDatabase", "repairDatabaseNow", "getDatabaseStatus"];
+  names.push("applyPhoneSyncBatch", "readLikeClock", "writeLikeClock", "listSongRedirects", "resolveSongRedirect", "getLibraryIdentity","getLegacyPairingFingerprint","clearLegacyPairingFingerprint");
   const fake = Object.fromEntries(names.map((name) => [name, () => name]));
   const repositories = createDatabaseRepositories(fake);
   assert.equal(repositories.songs.list(), "getSongs");

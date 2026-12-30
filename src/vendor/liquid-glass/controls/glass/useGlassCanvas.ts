@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef } from 'react'
 
-import type { GlassViewHandle, GlassViewSpec, GlassViewStats } from './runtime'
+import { getGlassRuntime, type GlassViewHandle, type GlassViewSpec, type GlassViewStats } from './runtime'
 
 /**
  * Registers a canvas with the shared glass renderer. The spec is read fresh every
@@ -19,9 +19,9 @@ export function useGlassCanvas(spec: GlassViewSpec) {
     if (!canvas) return
     canvas.setAttribute('data-glass-skip', '')
     const lifetime = new AbortController()
-    // three.js loads lazily so the page still prerenders on the server.
-    import('./runtime')
-      .then(({ getGlassRuntime }) => {
+    // The optional controls module is lazy; initialization remains tied to this view's lifetime.
+    Promise.resolve()
+      .then(() => {
         if (lifetime.signal.aborted) throw new Error('Glass view cancelled')
         return getGlassRuntime()
       })

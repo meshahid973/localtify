@@ -25,7 +25,7 @@ function imageExtension(buffer, contentType) {
 }
 // Display-only providers remain excluded from the download allowlist above.
 function safeDisplayCover(value) {
-  if (typeof value !== "string" || value.length > 2000) return false;
+  if (!value || typeof value !== "string" || value.length > 2000) return false;
   if (safeProviderCover(value) === value) return true;
   if (deezerImage(value, "artist") === value || deezerImage(value, "recording") === value) return true;
   if (value.endsWith("/preview")) {

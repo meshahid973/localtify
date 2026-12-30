@@ -61,17 +61,22 @@ function createUserDataRuntime(options = {}) {
       if (!fs.existsSync(filePath)) return null;
       const stat = fs.statSync(filePath);
       if (!stat.isFile() || stat.size <= 0) return null;
-      return { dirPath, filePath, size: stat.size, mtimeMs: stat.mtimeMs };
+      const wal = fs.statSync(filePath + "-wal", { throwIfNoEntry: false });
+      return { dirPath, filePath, size: stat.size, mtimeMs: Math.max(stat.mtimeMs, wal?.mtimeMs || 0) };
     } catch {
       return null;
     }
   }
 
-  function restoreDatabaseFromOldUserDataIfNeeded() {
+  async function restoreDatabaseFromOldUserDataIfNeeded() {
     const currentUserDataPath = app.getPath("userData");
     const stableDbPath = path.join(currentUserDataPath, sqliteFileName);
     const stableInfo = getCandidateDatabaseInfo(currentUserDataPath);
     if (stableInfo) return { restored: false, dbPath: stableDbPath, source: stableInfo.filePath };
+
+    if (["", "-wal", "-shm", "-journal"].some(suffix => fs.existsSync(stableDbPath + suffix))) {
+      throw new Error("Incomplete database at the current location. Keep its database and journal files together for recovery.");
+    }
 
     const candidates = getUserDataRecoveryCandidates()
       .map(getCandidateDatabaseInfo)
@@ -82,19 +87,27 @@ function createUserDataRuntime(options = {}) {
     const best = candidates[0];
     if (!best) return { restored: false, dbPath: stableDbPath, source: "" };
 
+    const Database = require("better-sqlite3");
+    fs.mkdirSync(path.dirname(stableDbPath), { recursive: true });
+    const staging = fs.mkdtempSync(path.join(currentUserDataPath, ".localtify-restore-"));
+    const snapshot = path.join(staging, sqliteFileName);
+    let source, verification;
     try {
-      fs.mkdirSync(path.dirname(stableDbPath), { recursive: true });
-      fs.copyFileSync(best.filePath, stableDbPath);
-      console.log("[localitify database restored]", { from: best.filePath, to: stableDbPath });
+      source = new Database(best.filePath, { readonly: true, fileMustExist: true });
+      await source.backup(snapshot);
+      verification = new Database(snapshot, { readonly: true, fileMustExist: true });
+      if (verification.pragma("integrity_check", { simple: true }) !== "ok") throw new Error("Snapshot integrity check failed");
+      verification.close();
+      verification = null;
+      // Publish the complete snapshot without overwriting a concurrent startup's database.
+      fs.linkSync(snapshot, stableDbPath);
       return { restored: true, dbPath: stableDbPath, source: best.filePath };
     } catch (error) {
-      console.log("[localitify database restore error]", error?.message || error);
-      return {
-        restored: false,
-        dbPath: stableDbPath,
-        source: best.filePath,
-        error: error?.message || String(error)
-      };
+      throw new Error("Could not restore the previous library; the original database was left in place.", { cause: error });
+    } finally {
+      verification?.close();
+      source?.close();
+      fs.rmSync(staging, { recursive: true, force: true });
     }
   }
 

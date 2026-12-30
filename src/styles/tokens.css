@@ -25,7 +25,7 @@
   --lt-accent-soft: rgba(var(--lt-accent-rgb), 0.14);
   --lt-danger: #ff6b8a;
   --lt-danger-rgb: 255, 107, 138;
-  --lt-on-danger: #ffffff;
+  --lt-on-danger: #18181b;
   --lt-warning: #e8b258;
   --lt-warning-rgb: 232, 178, 88;
   --lt-success: #7af2ad;

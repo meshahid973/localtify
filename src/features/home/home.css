@@ -132,7 +132,7 @@
 }
 
 .homeCustomizeRow:hover { background: rgba(var(--lt-accent-rgb), 0.06); }
-.homeCustomizeRow.isHidden > span { color: var(--lt-muted); opacity: .6; }
+.homeCustomizeRow.isHidden > span { color: var(--lt-faint); }
 
 .homeCustomizeRow button,
 .homeCustomizeReset{
@@ -460,11 +460,17 @@
   .homeJumpBack + .homeListenSection .homeListenGrid > .homeListenRow { grid-column: auto; }
   .homeJumpBack + .homeListenSection .homeListenGrid > .homeListenRow:last-child:nth-child(odd) { grid-column: 1 / -1; }
 }
+@container (min-width: 461px) and (max-width: 720px) {
+  .homeJumpBack { --home-art-size: clamp(112px, 20cqi, 144px); }
+  .homeJumpBack.expanded { --home-art-size: clamp(144px, 24cqi, 172px); }
+}
 @container (max-width: 460px) {
   .homeListenGrid { grid-template-columns: minmax(0, 1fr); }
   .homeJumpBack { --home-art-size: 104px; gap: var(--lt-space-3); }
   .homeJumpBack.expanded { --home-art-size: 136px; }
   .homeJumpCopy h2 { font-size: 22px; }
+  .homeJumpActions { margin-top: var(--lt-space-3); }
+  .homeFeatureLabel { margin-bottom: var(--lt-space-1); }
 }
 @container (max-width: 280px) {
   .homeJumpBack { flex-direction: column; align-items: stretch; }

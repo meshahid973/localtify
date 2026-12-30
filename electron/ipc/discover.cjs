@@ -4,8 +4,9 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { randomUUID, createHash } = require("node:crypto");
 const { createLastfmClient, createLastfmResponseCache } = require("../discover/lastfm.cjs");
-const { discover, withoutOwned, reuseRecommendationArtwork } = require("../discover/recommend.cjs");
+const { discover, withoutOwned, libraryTaste, libraryOwnership, reuseRecommendationArtwork } = require("../discover/recommend.cjs");
 const { catalogArtwork, createArtworkLookup, matchArtistArtwork, matchMusicArtwork, firstArtwork, withoutFailedArtwork, enrichCatalogTrack } = require("../discover/artwork.cjs");
+const { notForMeTest } = require("../analysis/listening-signals.cjs");
 const { rankCatalog, searchTerms } = require("../discover/catalog.cjs");
 const { suitableVocaDbQuery } = require("../discover/vocadb.cjs");
 const { safeDisplayCover } = require("../runtime/remote-cover.cjs");
@@ -45,7 +46,7 @@ function normalizeCatalog(kind, items) {
 }
 
 /** Public catalog needs only opt-in; Last.fm personalized results require a valid key. */
-function registerDiscoverIpc(router, { getSongs, getSettings, cacheFile, bioFile, fetch, musicBrainzClient, searchStore, searchVocaDb, lookupAudioDb, searchYouTubeMusic, searchYouTubeMusicRadio, searchYouTubeArtwork, lookupDeezer, lookupFanart, now = Date.now, diagnosticsEnabled = false }) {
+function registerDiscoverIpc(router, { getSongs, getSongsRevision, getSettings, cacheFile, bioFile, fetch, musicBrainzClient, searchStore, searchVocaDb, lookupAudioDb, searchYouTubeMusic, searchYouTubeMusicRadio, searchYouTubeArtwork, lookupDeezer, lookupFanart, now = Date.now, diagnosticsEnabled = false }) {
   let tracing=false,traceStart=0,traceEvents=[];
   const trace=(stage,detail={})=>{
     if(!tracing)return;
@@ -59,6 +60,16 @@ function registerDiscoverIpc(router, { getSongs, getSettings, cacheFile, bioFile
     catch(error){trace(stage,{ms:Math.round(performance.now()-start),state:error?.code==="ARTWORK_CAPACITY"?"busy":error?.status===429?"rate-limited":[401,403].includes(error?.status)?"authentication":error?.name==="TimeoutError"?"timeout":"unavailable"});throw error;}
   };
   searchYouTubeMusic?.setTrace?.(trace);
+  const cooldowns = new Map();
+  const lastfmClient = options => createLastfmClient({ fetch, now, cooldowns, ...options });
+  let savedOwnership;
+  function currentOwnership() {
+    const revision = getSongsRevision?.();
+    if (revision != null && savedOwnership?.revision === revision) return savedOwnership.index;
+    const index = libraryOwnership(getSongs());
+    if (revision != null) savedOwnership = { revision, index };
+    return index;
+  }
   let saved = null;
   let running = null;
   const catalogRunning = new Map();
@@ -91,7 +102,7 @@ function registerDiscoverIpc(router, { getSongs, getSettings, cacheFile, bioFile
     if (!active() || !/^[0-9a-f]{32}$/i.test(apiKey)) return null;
     if (!artworkClient || artworkKey !== apiKey) {
       artworkKey = apiKey;
-      artworkClient = createLastfmClient({ apiKey, responseCache:artworkResponses, cacheFile:cacheFile ? cacheFile + ".artwork" : "", fetch, now, artwork:true });
+      artworkClient = lastfmClient({ apiKey, artwork:true, responseCache:artworkResponses, cacheFile:cacheFile ? cacheFile + ".artwork" : "" });
     }
     return timed("provider-lastfm-artwork",()=>artworkClient.trackInfo(title,artist));
   }, lookupAudioDb ? (...args) => strict(lookupAudioDb,...args) : undefined, searchYouTubeArtwork ? lookupMusicArtwork : undefined,
@@ -173,7 +184,7 @@ function registerDiscoverIpc(router, { getSongs, getSettings, cacheFile, bioFile
       const configuration = { status: "configuration", lastfmSource: override ? "override" : defaultKey ? "default" : "missing" };
       if (payload.verify !== true || configuration.lastfmSource === "missing") return configuration;
       try {
-        const client = createLastfmClient({ apiKey: apiKeyFor(settings), fetch, now });
+        const client = lastfmClient({ apiKey: apiKeyFor(settings) });
         const track = await client.trackInfo("One More Time", "Daft Punk");
         return { ...configuration, lastfmCheck: track ? "ok" : "no-match" };
       } catch (error) {
@@ -262,7 +273,7 @@ function registerDiscoverIpc(router, { getSongs, getSettings, cacheFile, bioFile
           const title = terms.at(-1);
           const settings = getSettings();
           const apiKey = apiKeyFor(settings);
-          const lastfm = /^[0-9a-f]{32}$/i.test(apiKey) ? createLastfmClient({ apiKey, cacheFile, responseCache:catalogResponses, fetch, now }) : null;
+          const lastfm = /^[0-9a-f]{32}$/i.test(apiKey) ? lastfmClient({ apiKey, cacheFile, responseCache:catalogResponses }) : null;
           const jobs = [timed("foreground-musicbrainz",()=>musicBrainzClient.searchCatalog(kind, title)), timed("foreground-store",()=>searchStore(terms[0])), lastfm ? timed("foreground-lastfm",()=>lastfm.searchTracks(title)) : Promise.resolve([])];
           if (terms.length > 1) jobs.push(searchStore(title));
           const settled = await Promise.allSettled(jobs);
@@ -303,24 +314,34 @@ function registerDiscoverIpc(router, { getSongs, getSettings, cacheFile, bioFile
     }
     const apiKey = apiKeyFor(settings);
     if (!/^[0-9a-f]{32}$/i.test(apiKey)) return { status: "needs-key" };
-    const current = { songs: getSongs(), hiddenArtists: Array.isArray(settings.notForMeArtists) ? settings.notForMeArtists : [] };
-    const latest=()=>({songs:getSongs(),hiddenArtists:Array.isArray(getSettings().notForMeArtists)?getSettings().notForMeArtists:[]});
     const requestActive=()=>active()&&apiKeyFor(getSettings())===apiKey;
-    const answer=result=>requestActive()?withoutOwned(result,latest()):{status:"off"};
+    const answer=result=>{
+      if(!requestActive())return {status:"off"};
+      if(result.status!=="ready")return result;
+      const hidden = getSettings().notForMeArtists;
+      return withoutOwned(result,{ownership:currentOwnership(),hiddenArtists:Array.isArray(hidden)?hidden:[]});
+    };
     const choose=job=>payload?.progress===true?job.initial:job.promise;
     if (running?.apiKey === apiKey) return choose(running).then(answer);
     if (payload?.refresh !== true && saved?.apiKey === apiKey && now() - saved.result.generatedAt < RESULT_TTL_MS) return answer(saved.result);
-    const client = createLastfmClient({ apiKey, cacheFile, ...(cacheFile?{responseCache:catalogResponses}:{}), fetch, now });
+    const client = lastfmClient({ apiKey, cacheFile, ...(cacheFile?{responseCache:catalogResponses}:{}) });
     let publish, jobLive=true;
     const jobActive=()=>jobLive&&requestActive();
     const initial=new Promise(resolve=>{publish=resolve;});
     const promise = Promise.resolve().then(async()=>{
       let result, batchBudget=6, artistCatalogBudget=6,popularCatalogBudget=4;
       const generationStart=performance.now();
-      await searchYouTubeMusic?.hydrate?.();
       const previous=saved?.apiKey===apiKey&&now()-saved.result.generatedAt<86400000?saved.result:null;
       try {
-        result=await discover({...current,client,now:now(),active:jobActive,
+        await searchYouTubeMusic?.hydrate?.();
+        if(!jobActive())throw new Error("Discover is off.");
+        const revision = getSongsRevision?.();
+        const hidden = getSettings().notForMeArtists;
+        const hiddenArtists = Array.isArray(hidden) ? hidden : [];
+        const taste = libraryTaste(getSongs(), notForMeTest([], hiddenArtists), now());
+        if (revision != null) savedOwnership = { revision, index: taste };
+        let degraded = false;
+        result=await discover({taste,hiddenArtists,onDegraded:()=>{degraded=true;},client,now:now(),active:jobActive,
           cachedArtwork:track=>jobActive()&&(!track.recordingId||track.providerId)&&(!track.album||track.providerId)?lookupArtwork.cached(track.title,track.artist,track):{},
           // Reuse ordinary catalog adapters; never query owned tracks or change recommendation rank.
           catalog:async(name,tracks,source)=>{
@@ -358,9 +379,9 @@ function registerDiscoverIpc(router, { getSongs, getSettings, cacheFile, bioFile
         trace("recommendations",{ms:Math.round(performance.now()-generationStart),total:rows.length,attached:rows.filter(t=>t.coverUrl).length});
         trace("metadata-attachment",{total:rows.length,count:rows.filter(t=>t.identity).length});
         if(!requestActive())result={status:"off"};
-        else if(running?.promise === promise)saved={apiKey,result};
+        else if(running?.promise === promise && !degraded && result.status==="ready")saved={apiKey,result};
       }catch(error){
-        result=saved?.apiKey===apiKey&&saved.result.status==="ready"?saved.result:
+        result=error?.code!=="bad-key"&&saved?.apiKey===apiKey&&saved.result.status==="ready"?saved.result:
           {status:"error",error:error?.message||"Discover failed. Please try again."};
       }finally{
         jobLive=false;
@@ -433,7 +454,7 @@ function registerDiscoverIpc(router, { getSongs, getSettings, cacheFile, bioFile
 
     const apiKey = apiKeyFor(settings);
     if (!/^[0-9a-f]{32}$/i.test(apiKey)) return stored ? bioAnswer(stored) : { status: "needs-key" };
-    if (bioClient?.apiKey !== apiKey) bioClient = { apiKey, client: createLastfmClient({ apiKey, cacheFile: "", fetch }) };
+    if (bioClient?.apiKey !== apiKey) bioClient = { apiKey, client: lastfmClient({ apiKey, cacheFile: "" }) };
 
     // Pending requests must be keyed by both API key and artist, not by artist alone.
     const requestKey = apiKey + ":" + key;

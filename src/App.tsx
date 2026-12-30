@@ -35,12 +35,13 @@ import { patchLibrarySong } from "./features/search/incrementalLibraryIndex";
 import { pickRecentlyAdded, pickListenNow } from "./features/home/homeShelfPicks";
 import { createMetadataCleanPreview } from "./features/library/metadataCleanPreview";
 import {
-  getPlayableUniqueSongIds, getRepeatPreview, getSourceLoopRestart, getSourcePreviousStep,
+  getPlayableUniqueSongIds, getRepeatPreview, getSourceLoopRestart, getSourcePreviousStep, getPreviousStep, rewindQueue,
   repeatButtonTitleFor, resolveNowPlayingContext, resolvePlaylistPlaybackIds
 } from "./features/player/playbackSource";
 import type { PlaybackSource, PlaybackSourceRef } from "./features/player/playbackSource";
 import { makeShuffledPlayableSongs } from "./features/player/shuffleSongs";
-import { resolveAutoTransitionTarget } from "./features/player/resolveAutoTransitionTarget";
+import { playbackShortcut } from "./features/player/playbackShortcut";
+import { queueAfterTransition, resolveAutoTransitionTarget } from "./features/player/resolveAutoTransitionTarget";
 import { useNavigationHistory } from "./features/shell/useNavigationHistory";
 import CatBuddy from "./CatBuddy";
 import { prepareBootstrap } from "./app/runtime/prepareBootstrap";
@@ -1612,29 +1613,25 @@ function MainModeApp() {
     void updateSetting("volume", nextVolume, true);
   }
 
-  useEffect(() => {
-    const off = window.localitfy.onPlayerCommand((command: any) => {
-      if (!command || typeof command !== "object") return;
+  const handleNativeCommand = useStableCallback((command: any) => {
+    if (!command || typeof command !== "object") return;
 
-      if (command.type === "toggle") togglePlay();
-      if (command.type === "play") setIsPlaying(true);
-      if (command.type === "pause") { stopCrossfadeAuto(); playbackTransitionRef.current.requestPause(); pendingPlayRef.current = false; setIsPlaying(false); }
-      if (command.type === "stop") stopPlaybackFromNative();
-      if (command.type === "prev") playPrevious();
-      if (command.type === "next") playNext(true);
-      if (command.type === "repeat") toggleRepeat();
-      if (command.type === "shuffle") setIsShuffle((value) => !value);
-      if (command.type === "muteToggle") toggleMuteFromNative();
-      if (command.type === "seekPercent") handleSeek(String(command.value ?? 0));
+    if (command.type === "toggle") togglePlay();
+    if (command.type === "play") setIsPlaying(true);
+    if (command.type === "pause") { stopCrossfadeAuto(); playbackTransitionRef.current.requestPause(); pendingPlayRef.current = false; setIsPlaying(false); }
+    if (command.type === "stop") stopPlaybackFromNative();
+    if (command.type === "prev") playPrevious();
+    if (command.type === "next") playNext(true);
+    if (command.type === "repeat") toggleRepeat();
+    if (command.type === "shuffle") setIsShuffle((value) => !value);
+    if (command.type === "muteToggle") toggleMuteFromNative();
+    if (command.type === "seekPercent") handleSeek(String(command.value ?? 0));
 
-      if (command.type === "volume") {
-        updateVolumeFast(clamp(Number(command.value) || 0, 0, 1));
-      }
-    });
-
-    return () => off();
-  }, [settings.volume, currentId, isPlaying, songs]);
-
+    if (command.type === "volume") {
+      updateVolumeFast(clamp(Number(command.value) || 0, 0, 1));
+    }
+  });
+  useEffect(() => window.localitfy.onPlayerCommand(handleNativeCommand), [handleNativeCommand]);
 
   useNativeMediaSession({
     audioRef,
@@ -1681,40 +1678,16 @@ function MainModeApp() {
     }).catch(() => undefined);
   }, [currentSong?.id, currentSong?.title, currentSong?.artist, currentSong?.album, currentSong?.coverUrl, isPlaying, platformInfo.id, platformInfo.startupSettingSupported, settings.volume, settings.minimizeToTray, settings.startWithWindows]);
 
+  const handlePlaybackShortcut = useStableCallback((event: KeyboardEvent) => {
+    const command = playbackShortcut(event);
+    if (!command) return;
+    event.preventDefault();
+    handleNativeCommand({ type: command });
+  });
   useEffect(() => {
-    const handleKeyDown = (event: KeyboardEvent) => {
-      const target = event.target as HTMLElement | null;
-      const tag = target?.tagName?.toLowerCase();
-      const editing = tag === "input" || tag === "textarea" || target?.isContentEditable;
-      if (editing) return;
-
-      if (event.code === "Space") {
-        event.preventDefault();
-        togglePlay();
-        return;
-      }
-
-      if (event.code === "ArrowRight" && (event.ctrlKey || event.metaKey)) {
-        event.preventDefault();
-        playNext(true);
-        return;
-      }
-
-      if (event.code === "ArrowLeft" && (event.ctrlKey || event.metaKey)) {
-        event.preventDefault();
-        playPrevious();
-        return;
-      }
-
-      if (event.code === "KeyM") {
-        event.preventDefault();
-        toggleMuteFromNative();
-      }
-    };
-
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [settings.volume, currentSong?.id, currentId, isPlaying, songs.length]);
+    window.addEventListener("keydown", handlePlaybackShortcut);
+    return () => window.removeEventListener("keydown", handlePlaybackShortcut);
+  }, [handlePlaybackShortcut]);
 
   useEffect(() => {
     return () => {
@@ -2315,35 +2288,18 @@ function MainModeApp() {
     return clamp(Math.max(3, Number(settings.crossfadeSeconds || 3)), 3, 6);
   }
 
-  function getAutoTransitionTarget() {
+  function getAutoTransitionTarget(intent: "anticipate" | "advance" = "anticipate") {
     return resolveAutoTransitionTarget({
       playableSongs, currentSong, repeatMode, playQueue, songsById,
       activePlaylist, activePlaylistSongs, isShuffle, repeatPlaylist, currentId,
       sourceLoopRestart, currentIndex, buildShuffleQueue
-    });
+    }, intent);
   }
 
   function commitAutoTransitionTarget(target: ReturnType<typeof getAutoTransitionTarget>) {
     if (!target?.song) return;
 
-    if (target.kind === "queue" && typeof target.queuedIndex === "number") {
-      // The queue can be reordered while the secondary element fades in.
-      // Consume the actual incoming track, not an index captured before that edit.
-      setPlayQueue((queue) => {
-        const index = queue.indexOf(target.song.id);
-        return index < 0 ? queue : [...queue.slice(0, index).filter(id => isPlayableSong(songsById.get(id))), ...queue.slice(index + 1)];
-      });
-    } else if (target.kind === "source-loop") {
-      setPlayQueue(target.rest);
-    } else if (playQueue.length) {
-      const hasPlayableQueuedSong = playQueue.some((songId) => isPlayableSong(songsById.get(songId)));
-      if (!hasPlayableQueuedSong) setPlayQueue([]);
-    }
-
-    if (target.kind === "playlist" && activePlaylist) {
-      const nextIndex = activePlaylistSongs.findIndex((song) => song.id === target.song.id);
-      setPlayQueue(nextIndex >= 0 ? activePlaylistSongs.slice(nextIndex + 1).map((song) => song.id) : []);
-    }
+    setPlayQueue(queue => queueAfterTransition(playQueue, queue, target));
 
     if (target.playlistId !== undefined) {
       setActivePlaylistId(target.playlistId);
@@ -2375,7 +2331,6 @@ function MainModeApp() {
         nextTime > 5 &&
         !audio.paused &&
         repeatMode !== "one" &&
-        !settings.reducedMotion &&
         settings.crossfadeEnabled
       ) {
         void startAutoCrossfadeToNext();
@@ -2476,7 +2431,7 @@ function MainModeApp() {
           audio.currentTime > 0.05
         );
 
-      setAudioElementVolume(audio, continuingCrossfadePlayback || settings.reducedMotion || !settings.crossfadeEnabled ? safeVolume : 0);
+      setAudioElementVolume(audio, continuingCrossfadePlayback || !settings.crossfadeEnabled ? safeVolume : 0);
       applyPlaybackRateSettings(audio);
       audio.preload = settings.gaplessPlayback ? "auto" : "metadata";
       resumeAudioContextSafely();
@@ -2499,7 +2454,7 @@ function MainModeApp() {
       }
       pendingPlayRef.current = false;
 
-      if (!continuingCrossfadePlayback && !settings.reducedMotion && settings.crossfadeEnabled && safeVolume > 0) {
+      if (!continuingCrossfadePlayback && settings.crossfadeEnabled && safeVolume > 0) {
         fadeAudio(safeVolume, Math.max(120, Number(settings.crossfadeSeconds || 1.6) * 1000));
       } else {
         setAudioElementVolume(audio, safeVolume);
@@ -2543,7 +2498,7 @@ function MainModeApp() {
     }
 
     if (!audio.paused) {
-      if (settings.reducedMotion) {
+      if (!settings.crossfadeEnabled) {
         if (playerController) playerController.pause();
         else audio.pause();
         applyAudioQualitySettings(audio, currentSong);
@@ -3674,87 +3629,21 @@ function MainModeApp() {
       return;
     }
 
-    const queuedIndex = playQueue.findIndex((songId) => isPlayableSong(songsById.get(songId)));
-    if (queuedIndex !== -1) {
-      const queuedSong = songsById.get(playQueue[queuedIndex]);
-      setPlayQueue((queue) => queue.slice(queuedIndex + 1));
-      if (queuedSong) {
-        const queuedBelongsToPlaylist = Boolean(activePlaylist?.songIds.includes(queuedSong.id));
-        void selectSong(queuedSong.id, forcePlay, { playlistId: queuedBelongsToPlaylist ? activePlaylist?.id : undefined, keepSource: true });
-        return;
-      }
-    } else if (playQueue.length) {
-      setPlayQueue([]);
-    }
-
-    const sourceLoop = sourceLoopRestart();
-    if (sourceLoop) {
-      setPlayQueue(sourceLoop.rest);
-      void selectSong(sourceLoop.song.id, forcePlay, { playlistId: null, keepSource: true });
+    const target = getAutoTransitionTarget("advance");
+    if (target) {
+      commitAutoTransitionTarget(target);
+      void selectSong(target.song.id, forcePlay, {
+        playlistId: target.playlistId,
+        keepSource: target.kind === "queue" || target.kind === "source-loop"
+      });
       return;
     }
 
-    if (activePlaylist && currentSong) {
-      const playlistIndex = activePlaylistSongs.findIndex((song) => song.id === currentSong.id);
-
-      if (playlistIndex !== -1) {
-        if (isShuffle && activePlaylistSongs.length > 1) {
-          const { nextSong, queuedSongIds } = buildShuffleQueue(activePlaylistSongs, currentSong.id);
-
-          if (nextSong) {
-            setPlayQueue(queuedSongIds);
-            void selectSong(nextSong.id, forcePlay, { playlistId: activePlaylist.id });
-          }
-
-          return;
-        }
-
-        const playlistNext = activePlaylistSongs[playlistIndex + 1] || (repeatPlaylist || repeatMode === "all" ? activePlaylistSongs[0] : null);
-
-        if (playlistNext && playlistNext.id !== currentSong.id) {
-          setPlayQueue(activePlaylistSongs.slice(activePlaylistSongs.findIndex((song) => song.id === playlistNext.id) + 1).map((song) => song.id));
-          void selectSong(playlistNext.id, forcePlay, { playlistId: activePlaylist.id });
-        } else {
-          setIsPlaying(false);
-          pendingPlayRef.current = false;
-          setStatusText(`${activePlaylist.name} ended`);
-        }
-
-        return;
-      }
-    }
-
-    if (isShuffle && playableSongs.length > 1) {
-      const { nextSong, queuedSongIds } = buildShuffleQueue(playableSongs, currentId);
-
-      if (nextSong) {
-        setActivePlaylistId(null);
-        setPlayQueue(queuedSongIds);
-        void selectSong(nextSong.id, forcePlay, { playlistId: null });
-      }
-
-      return;
-    }
-
-    const index = currentIndex();
-
-    if (index === -1) {
-      void selectSong(playableSongs[0].id, forcePlay);
-      return;
-    }
-
-    if (index >= playableSongs.length - 1) {
-      if (repeatMode === "all") {
-        void selectSong(playableSongs[0].id, forcePlay);
-      } else {
-        setIsPlaying(false);
-        setStatusText("queue ended");
-      }
-
-      return;
-    }
-
-    void selectSong(playableSongs[index + 1].id, forcePlay);
+    if (playQueue.length) setPlayQueue([]);
+    setIsPlaying(false);
+    pendingPlayRef.current = false;
+    setStatusText(activePlaylist && currentSong && activePlaylistSongs.some(song => song.id === currentSong.id)
+      ? `${activePlaylist.name} ended` : "queue ended");
   }
 
   function playPrevious() {
@@ -3771,23 +3660,17 @@ function MainModeApp() {
       return;
     }
 
-    if (activePlaylist && currentSong) {
-      const playlistIndex = activePlaylistSongs.findIndex((song) => song.id === currentSong.id);
-
-      if (playlistIndex !== -1) {
-        const playlistPrevious = activePlaylistSongs[playlistIndex - 1] || (repeatPlaylist || repeatMode === "all" ? activePlaylistSongs[activePlaylistSongs.length - 1] : activePlaylistSongs[0]);
-        if (playlistPrevious) void selectSong(playlistPrevious.id, true, { playlistId: activePlaylist.id });
+    if (currentSong) {
+      const playlistStep = activePlaylist && getPreviousStep(
+        activePlaylistSongs.map(song => song.id), activePlaylistSongs.findIndex(song => song.id === currentSong.id),
+        repeatPlaylist || repeatMode === "all"
+      );
+      const step = playlistStep ?? getSourcePreviousStep(repeatMode, playbackSource, currentSong.id, songsById);
+      if (step) {
+        setPlayQueue(queue => rewindQueue(queue, currentSong.id, step.queueChange));
+        void selectSong(step.songId, true, { playlistId: playlistStep ? activePlaylist?.id : null, keepSource: !playlistStep });
         return;
       }
-    }
-
-    const sourceStep = currentSong ? getSourcePreviousStep(repeatMode, playbackSource, currentSong.id, songsById) : null;
-    if (sourceStep && currentSong) {
-      const currentSongId = currentSong.id;
-      if (sourceStep.queueChange === "requeue-current") setPlayQueue((queue) => [currentSongId, ...queue.filter((songId) => songId !== currentSongId)]);
-      else if (sourceStep.queueChange === "clear") setPlayQueue([]);
-      void selectSong(sourceStep.songId, true, { playlistId: null, keepSource: true });
-      return;
     }
 
     const index = currentIndex();

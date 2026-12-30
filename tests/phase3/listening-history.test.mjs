@@ -133,7 +133,7 @@ test("listening writer requires an acknowledgement and reports recovery failures
 test("malformed recovery journals are archived verbatim and a failed archive never overwrites the original", async () => {
   const source=fs.readFileSync(new URL("../../src/shared/storage/recoveryJournal.ts",import.meta.url),"utf8");
   const compiled=ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.ES2022,target:ts.ScriptTarget.ES2022}}).outputText;
-  const {readRecoveryJournal}=await import(`data:text/javascript;base64,${Buffer.from(compiled).toString("base64")}`);
+  const {readRecoveryJournal, libraryStorageKey, setLibraryStorageScope}=await import(`data:text/javascript;base64,${Buffer.from(compiled).toString("base64")}`);
   const data=new Map([["journal","{invalid"]]);
   let fail=false;
   const store={getItem:key=>data.get(key)??null,setItem:(key,value)=>{if(fail)throw new Error("quota");data.set(key,value);},removeItem:key=>data.delete(key)};
@@ -146,4 +146,11 @@ test("malformed recovery journals are archived verbatim and a failed archive nev
   assert.equal(readRecoveryJournal(()=>{throw new Error("blocked")},"journal",Array.isArray).blocked,true);
   data.set("journal","[]");
   assert.deepEqual(readRecoveryJournal(()=>store,"journal",Array.isArray).value,[]);
+  fail=false;
+  setLibraryStorageScope("desktop-a");
+  store.setItem(libraryStorageKey("journal"), '["private draft"]');
+  setLibraryStorageScope("desktop-b");
+  assert.equal(readRecoveryJournal(()=>store,libraryStorageKey("journal"),Array.isArray).value,null);
+  setLibraryStorageScope("desktop-a");
+  assert.deepEqual(readRecoveryJournal(()=>store,libraryStorageKey("journal"),Array.isArray).value,["private draft"]);
 });
