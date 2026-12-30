@@ -152,6 +152,29 @@ test("previous restores the track next should replay, including an edited queue"
   assert.deepEqual(rewindQueue(["b","c"], "a", getPreviousStep(ids, 0, true).queueChange), []);
 });
 
+test("crossfade handoff preserves intervening queue edits ahead of generated shuffle and playlist tails", () => {
+  const file = fs.readFileSync(path.join(root, "src/features/player/resolveAutoTransitionTarget.ts"), "utf8");
+  const module = {exports:{}};
+  new Function("exports", "require", ts.transpileModule(file, { compilerOptions: {module:ts.ModuleKind.CommonJS, target:ts.ScriptTarget.ES2022} }).outputText)
+    (module.exports, () => ({isPlayableSong:s => !!s?.filePath}));
+  const {resolveAutoTransitionTarget, queueAfterTransition} = module.exports;
+  const songs = ["a","b","c","x"].map(id => ({id, filePath:id}));
+  const inputs = {playableSongs:songs, currentSong:songs[0], currentId:"a", repeatMode:"off",
+    playQueue:["gone"], songsById:new Map(songs.map(s => [s.id,s])), activePlaylist:{id:"pl", songIds:["a","b","c"]},
+    activePlaylistSongs:songs.slice(0,3), isShuffle:true, repeatPlaylist:false, sourceLoopRestart:()=>null,
+    currentIndex:()=>0, buildShuffleQueue:()=>({nextSong:songs[1], queuedSongIds:["c","a"]})};
+  const shuffled = resolveAutoTransitionTarget(inputs);
+  assert.equal(shuffled.kind,"playlist-shuffle");
+  assert.deepEqual(queueAfterTransition(inputs.playQueue, inputs.playQueue, shuffled), ["c","a"]);
+  assert.deepEqual(queueAfterTransition(inputs.playQueue, ["x","gone","c"], shuffled), ["x","c","a"]);
+  assert.deepEqual(queueAfterTransition(inputs.playQueue, [], shuffled), [], "explicit clear is preserved");
+  const playlist = resolveAutoTransitionTarget({...inputs, isShuffle:false});
+  assert.deepEqual(queueAfterTransition(inputs.playQueue, ["gone","x"], playlist), ["x","c"]);
+  const selected = ["gone","b","c"], queued = resolveAutoTransitionTarget({...inputs, playQueue:selected});
+  assert.deepEqual(queueAfterTransition(selected, ["newly-imported","gone","b","x","c"], queued), ["newly-imported","x","c"]);
+  assert.deepEqual(queueAfterTransition(selected, ["x"], queued), ["x"], "removing incoming no longer consumes another track");
+});
+
 test("keyboard shortcuts yield to focused controls, handled events and repeats", () => {
   const m = {exports:{}};
   const file = fs.readFileSync(path.join(root,"src/features/player/playbackShortcut.ts"),"utf8");

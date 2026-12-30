@@ -67,3 +67,58 @@ test("MusicBrainz album downloads keep canonical recording identities", () => {
     source:"spotify", url:"https://open.spotify.com/track/" + id, folder:root, track:{ id }
   }), /identity/);
 });
+
+test("existing album import guards metadata, cover and provenance after the final async read", async () => {
+  const require = createRequire(import.meta.url);
+  const { runInNewContext } = require("node:vm");
+  const { guardMetadataRepairPatch } = require("../../electron/metadata-service.cjs");
+  const { cleanAlbumFolderText } = require("../../electron/runtime/album-import-utils.cjs");
+  const source = main.slice(main.indexOf("async function handleAlbumFolderImport("), main.indexOf("function analyzeVolumeGain("));
+  const original = { id: "a", filePath: "/music/a.flac", title: "Old title", albumArtist: null, track: null, disc: null, year: null, duration: 0, durationMs: 0, coverSource: "none", coverPath: "" };
+  const album = { id: "album", title: "An album", sourcePath: "/music", tracks: [{ filePath: original.filePath, title: "File title" }] };
+
+  async function repair(update) {
+    let current = { ...original };
+    const writes = [];
+    let releaseCover, signalRead;
+    const coverPending = new Promise(resolve => { releaseCover = resolve; });
+    const readingCover = new Promise(resolve => { signalRead = resolve; });
+    const getSongs = () => current ? [{ ...current }] : [];
+    const importAlbum = runInNewContext(`(${source.trim()})`, {
+      pruneAlbumFolderScanCache() {}, albumFolderScanCache: new Map([["scan", { albums: [album] }]]),
+      getSongs, getSong: id => current?.id === id ? { ...current } : null,
+      patchSong: (id, patch) => { assert.equal(id, original.id); writes.push({ ...patch }); Object.assign(current, patch); },
+      filePathKey: value => value, getPixelArtFiles: () => [], fileExists: () => true, isAudioFile: () => true,
+      readLocalAudioMetadata: async () => ({ artist: "Artist", albumArtist: "File credit", year: "2001", disc: 1, track: 1, durationMs: 90000 }),
+      pickStablePixelCoverForSong: () => "", resolveSongCover: () => { signalRead(); return coverPending; },
+      guardMetadataRepairPatch, cleanAlbumFolderText, clearFileInfoCache() {}, listSongsShaped: getSongs,
+      safeMediaUrl: () => "", crypto: require("node:crypto"), path
+    });
+    const pending = importAlbum({ sender: { send() {} } }, { scanId: "scan" });
+    await readingCover;
+    current = update(current);
+    releaseCover({ coverPath: "embedded.jpg", coverSource: "embedded", coverUpdatedAt: "parsed" });
+    const result = await pending;
+    return { result, current, writes };
+  }
+
+  const edited = { title: "Manual title", albumArtist: "Manual credit", year: "2025", track: 5, disc: 4, coverPath: "custom.png", coverSource: "custom", duration: 3, durationMs: 3000, sourceTrackId: "linked-recording" };
+  const { result, current, writes } = await repair(song => ({ ...song, ...edited }));
+  assert.equal(result.repairedExistingCount, 1);
+  assert.equal(result.repairedCoverCount, 0);
+  assert.equal(result.repairedDurationCount, 0);
+  assert.deepEqual(writes, [{ artist: "Artist", album: "An album", genre: "" }]);
+  for (const [field, value] of Object.entries(edited)) assert.equal(current[field], value);
+
+  const unchanged = await repair(song => song);
+  assert.equal(unchanged.result.repairedDurationCount, 1);
+  assert.equal(unchanged.result.repairedCoverCount, 1);
+  assert.equal(unchanged.current.albumArtist, "File credit");
+  assert.equal(unchanged.current.sourceProvider, "album-folder");
+  for (const update of [song => ({ ...song, filePath: "/relinked/b.flac" }), () => null]) {
+    const skipped = await repair(update);
+    assert.deepEqual(skipped.writes, []);
+    assert.equal(skipped.result.changedCount, 0);
+    assert.equal(skipped.result.albums.length, 0);
+  }
+});

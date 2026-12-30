@@ -41,7 +41,7 @@ import {
 import type { PlaybackSource, PlaybackSourceRef } from "./features/player/playbackSource";
 import { makeShuffledPlayableSongs } from "./features/player/shuffleSongs";
 import { playbackShortcut } from "./features/player/playbackShortcut";
-import { resolveAutoTransitionTarget } from "./features/player/resolveAutoTransitionTarget";
+import { queueAfterTransition, resolveAutoTransitionTarget } from "./features/player/resolveAutoTransitionTarget";
 import { useNavigationHistory } from "./features/shell/useNavigationHistory";
 import CatBuddy from "./CatBuddy";
 import { prepareBootstrap } from "./app/runtime/prepareBootstrap";
@@ -2299,24 +2299,7 @@ function MainModeApp() {
   function commitAutoTransitionTarget(target: ReturnType<typeof getAutoTransitionTarget>) {
     if (!target?.song) return;
 
-    if (target.kind === "queue" && typeof target.queuedIndex === "number") {
-      // The queue can be reordered while the secondary element fades in.
-      // Consume the actual incoming track, not an index captured before that edit.
-      setPlayQueue((queue) => {
-        const index = queue.indexOf(target.song.id);
-        return index < 0 ? queue : [...queue.slice(0, index).filter(id => isPlayableSong(songsById.get(id))), ...queue.slice(index + 1)];
-      });
-    } else if (target.kind === "source-loop" || target.kind === "playlist-shuffle" || target.kind === "library-shuffle") {
-      setPlayQueue(target.rest);
-    } else if (playQueue.length) {
-      const hasPlayableQueuedSong = playQueue.some((songId) => isPlayableSong(songsById.get(songId)));
-      if (!hasPlayableQueuedSong) setPlayQueue([]);
-    }
-
-    if (target.kind === "playlist" && activePlaylist) {
-      const nextIndex = activePlaylistSongs.findIndex((song) => song.id === target.song.id);
-      setPlayQueue(nextIndex >= 0 ? activePlaylistSongs.slice(nextIndex + 1).map((song) => song.id) : []);
-    }
+    setPlayQueue(queue => queueAfterTransition(playQueue, queue, target));
 
     if (target.playlistId !== undefined) {
       setActivePlaylistId(target.playlistId);

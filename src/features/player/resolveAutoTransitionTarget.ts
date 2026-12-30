@@ -78,7 +78,7 @@ export function resolveAutoTransitionTarget({
             song: playlistNext,
             playlistId: activePlaylist.id,
             kind: "playlist" as const,
-            playlistIndex: activePlaylistSongs.findIndex((song) => song.id === playlistNext.id)
+            rest: activePlaylistSongs.slice(activePlaylistSongs.findIndex((song) => song.id === playlistNext.id) + 1).map(song => song.id)
           };
         }
 
@@ -116,3 +116,23 @@ export function resolveAutoTransitionTarget({
       : null;
   }
 
+
+
+// A fade can outlive its React render. Resolve against the live queue: drop only
+// entries the selection already skipped, never a later user's "Play next".
+export function queueAfterTransition(selectedQueue: string[], liveQueue: string[], target: NonNullable<ReturnType<typeof resolveAutoTransitionTarget>>) {
+  if (target.kind === "queue") {
+    const incoming = liveQueue.indexOf(target.song.id);
+    if (incoming < 0) return liveQueue;
+    const skipped = new Set(selectedQueue.slice(0, target.queuedIndex));
+    return [...liveQueue.slice(0, incoming).filter(id => !skipped.has(id)), ...liveQueue.slice(incoming + 1)];
+  }
+  // No playable item existed in selectedQueue for any automatically generated target.
+  const rest = "rest" in target ? target.rest ?? [] : [];
+  if (selectedQueue === liveQueue) return !rest.length && !liveQueue.length ? liveQueue : rest;
+  if (!liveQueue.length) return liveQueue;
+  const skipped = new Set(selectedQueue);
+  const explicit = liveQueue.filter(id => !skipped.has(id));
+  const alreadyQueued = new Set(explicit);
+  return [...explicit, ...rest.filter(id => !alreadyQueued.has(id))];
+}

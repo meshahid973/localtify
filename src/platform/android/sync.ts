@@ -105,12 +105,13 @@ export async function pairWithMac(address: string, code: string, confirmSwitch?:
   if (!base) throw new Error(`Enter the ${computerName()}'s address, for example 192.168.1.20`);
   changingPairing = true;
   try {
-    const hello = await call<{ app?: string; name?: string; platform?: string }>("/v1/hello", { base, token: "" });
+    const hello = await call<{ app?: string; name?: string; platform?: string; supportsIdentityPairing?: boolean }>("/v1/hello", { base, token: "" });
     if (hello.app !== "localtify") throw new Error("That address is not running localtify");
+    const needsUpdate = "Update the desktop app before pairing. Your phone library has been kept.";
+    if (hello.supportsIdentityPairing !== true) throw new Error(needsUpdate);
     const owner = phoneLibrary.owner ?? phoneLibrary.pairing;
     const existing = owner || phoneLibrary.remoteSongs.length || phoneLibrary.pendingEvents.length || phoneLibrary.playlists.length || Object.keys(phoneLibrary.base.songs).length || phoneLibrary.base.playlists.length || hasUnownedRendererJournal();
     let destinationId: string | undefined, confirmedSwitch = false;
-    const needsUpdate = "Update the desktop app before pairing. Your phone library has been kept.";
     if (existing) {
       // Prove the destination with its pairing code without revealing the previous library ID.
       const info = await call<{libraryId?: string}>("/v1/pair", {base, token: "", method: "POST", body: {code: code.trim(), inspectLibrary: true}});

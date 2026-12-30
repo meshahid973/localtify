@@ -104,6 +104,27 @@ if (!process.argv.includes("--fixture")) {
     assert.ok(db.getSong("fresh-import"));
     assert.deepEqual(trashed,[path.join(root,"middle.mp3")]);
 
+    // Retarget a retained folder alias between review and cleanup without changing any database row.
+    afterMerge = () => {};
+    const originalDir = path.join(root, "original-dir"), candidateDir = path.join(root, "candidate-dir");
+    const aliasDir = path.join(root, "switchable-alias");
+    fs.mkdirSync(originalDir); fs.mkdirSync(candidateDir);
+    for (const dir of [originalDir, candidateDir]) fs.writeFileSync(path.join(dir, "song.mp3"), "synthetic alias fixture");
+    const linkType = process.platform === "win32" ? "junction" : "dir";
+    fs.symlinkSync(originalDir, aliasDir, linkType);
+    fs.writeFileSync(path.join(root, "alias-keep.mp3"), "synthetic alias fixture");
+    add("alias-keep", { title: "Alias race", duration: 100 });
+    add("alias-remove", { title: "Alias race", duration: 100, filePath: path.join(candidateDir, "song.mp3") });
+    add("retained-alias", { title: "Unrelated", filePath: path.join(aliasDir, "song.mp3") });
+    const aliasReview = await scan();
+    fs.renameSync(aliasDir, path.join(root, "old-alias"));
+    fs.symlinkSync(candidateDir, aliasDir, linkType);
+    const aliasResult = await merge(aliasReview.reviewId, "alias-keep", "alias-remove");
+    assert.ok(aliasResult.ok, aliasResult.message);
+    assert.equal(aliasResult.trashed, 0);
+    assert.equal(aliasResult.skippedShared, 1, "do not trash the current target of a retained library path");
+    assert.deepEqual(trashed, [path.join(root, "middle.mp3")]);
+
     // A second merge retargets every historical alias atomically.
     fs.writeFileSync(path.join(root,"survivor.mp3"),"synthetic fixture");
     add("survivor");
