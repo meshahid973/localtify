@@ -2,7 +2,7 @@ import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } f
 import { Check, Compass, Play, Plus, RefreshCw, Search, Settings2, UserX } from "lucide-react";
 import { PageHeader } from "../../shared/ui/PageHeader";
 import { isAndroidApp, computerName } from "../../app/platform";
-import { splitArtistCredits } from "../artists/artistCredits";
+import { songArtistCredits } from "../artists/artistCredits";
 import type { NotForMeKind } from "../analysis/notForMe";
 import type { SpotifyTrack } from "../downloads/download.types";
 import type { Settings } from "../settings/settings.types";
@@ -163,15 +163,15 @@ export default function DiscoverView({ settings, updateSetting, sendToDownloads,
   const sendPicked = () => { sendToDownloads([...picked.values()].map(toDownload)); setPicked(new Map()); };
   const dismissArtist = (name: string) => {
     notForMe?.toggle("artist", name);
-    const normalized = name.trim().toLocaleLowerCase();
-    const includesArtist = (value: string) => splitArtistCredits(value).some((credit) => credit.toLocaleLowerCase() === normalized);
+    const normalized = name.trim().replace(/\s+/g, " ").toLocaleLowerCase();
+    const includesArtist = (track: DiscoverTrack) => songArtistCredits(track).some((credit) => credit.toLocaleLowerCase() === normalized);
     setResult((current) => current?.status === "ready" ? {
       ...current,
-      artists: current.artists.filter((artist) => !includesArtist(artist.name))
-        .map((artist) => ({ ...artist, topTracks: artist.topTracks.filter((track) => !includesArtist(track.artist)) })),
-      tracks: current.tracks.filter((track) => !includesArtist(track.artist))
+      artists: current.artists.filter((artist) => artist.name.trim().replace(/\s+/g, " ").toLocaleLowerCase() !== normalized)
+        .map((artist) => ({ ...artist, topTracks: artist.topTracks.filter((track) => !includesArtist(track)) })),
+      tracks: current.tracks.filter((track) => !includesArtist(track))
     } : current);
-    setPicked((current) => new Map([...current].filter(([, track]) => !includesArtist(track.artist))));
+    setPicked((current) => new Map([...current].filter(([, track]) => !includesArtist(track))));
   };
 
   const needsSetup = !settings.discoverEnabled;

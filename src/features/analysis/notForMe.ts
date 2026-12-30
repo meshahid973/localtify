@@ -1,6 +1,6 @@
 import { useCallback, useMemo } from "react";
 import type { Dispatch, SetStateAction } from "react";
-import { splitArtistCredits } from "../artists/artistCredits";
+import { songArtistCredits } from "../artists/artistCredits";
 import type { Song } from "../library/song.types";
 import type { Settings } from "../settings/settings.types";
 
@@ -23,8 +23,7 @@ export function hasArtistMark(marks: NotForMeMarks, name: string) {
 export function notForMeTest(marks: NotForMeMarks) {
   const songs = new Set(marks.songs);
   const artists = new Set(marks.artists.map(artistKey));
-  return (song: Song) => songs.has(song.id) || (artists.size > 0 && Boolean(song.artist?.trim())
-    && splitArtistCredits(song.artist).some((name) => artists.has(artistKey(name))));
+  return (song: Song) => songs.has(song.id) || (artists.size > 0 && songArtistCredits(song, false).some((name) => artists.has(artistKey(name))));
 }
 
 export function toggleNotForMe(marks: NotForMeMarks, kind: NotForMeKind, value: string): NotForMeMarks {

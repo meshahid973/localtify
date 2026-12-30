@@ -65,4 +65,14 @@ function matchSpotifyTrackForFile(filePath, tracks = []) {
   return only.title.length >= 6 || fileName === only.title ? only.track : null;
 }
 
-module.exports = { finalizeDownloadImport, normalizeForLooseMatch, matchSpotifyTrackForFile };
+function newImportSongs(staged, currentSongs, available) {
+  const paths = new Set(currentSongs.map(song => filePathKey(song.filePath)).filter(Boolean));
+  return staged.filter(song => {
+    const key = filePathKey(song?.filePath);
+    if (!key || paths.has(key) || !available(song.filePath)) return false;
+    paths.add(key);
+    return true;
+  });
+}
+
+module.exports = { finalizeDownloadImport, normalizeForLooseMatch, matchSpotifyTrackForFile, newImportSongs };

@@ -2,7 +2,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
 const { filePathKey } = require("./path-identity.cjs");
-const { normalizeForLooseMatch, matchSpotifyTrackForFile } = require("./download-imports.cjs");
+const { normalizeForLooseMatch, matchSpotifyTrackForFile, newImportSongs } = require("./download-imports.cjs");
 const { readLocalAudioMetadata, guardMetadataRepairPatch } = require("../metadata-service.cjs");
 const { resolveSongCover, createLeastUsedCoverAllocator } = require("../cover-service.cjs");
 
@@ -20,7 +20,7 @@ function createLibraryImportRuntime({getSongs, getSong, insertSongs, patchSong, 
       title = parts.slice(1).join(" - ");
     }
     const id = crypto.createHash("sha256").update(filePath).digest("hex");
-    const metadata = await readLocalAudioMetadata(filePath);
+    const metadata = options.metadata || await readLocalAudioMetadata(filePath);
     title = String(metadata?.title || title || parsed.name || "untitled").trim();
     artist = String(metadata?.artist || artist || "unknown artist").trim();
     const album = String(metadata?.album || options.album || "").trim();
@@ -101,11 +101,12 @@ function createLibraryImportRuntime({getSongs, getSong, insertSongs, patchSong, 
   }
 
   async function makeSongFromFileWithExactSpotifyTrack(filePath, track = {}, pixelArtFiles = [], usedCovers = new Set(), sourceInfo = {}) {
-    const baseSong = await makeSongFromFile(filePath, pixelArtFiles, usedCovers);
+    const metadata = await readLocalAudioMetadata(filePath);
+    const baseSong = await makeSongFromFile(filePath, pixelArtFiles, usedCovers, { metadata });
     const title = String(track?.title || track?.name || "").trim();
-    // Public Spotify pages can leave out the artist: then use who posted the matched video, never the "spotify_<id>" file prefix.
-    const matchedArtist = String(sourceInfo?.matchedArtist || "").replace(/\s+-\s+topic$|\s*vevo$/i, "").trim();
-    const artist = String(track?.artist || track?.artists || "").trim() || matchedArtist || (/^spotify_/i.test(baseSong.artist) ? "unknown artist" : "");
+    const explicit = [track?.artist, track?.artists].find(value => typeof value === "string" && value.trim())?.trim();
+    const releaseArtist = typeof track?.albumArtist === "string" ? track.albumArtist.trim() : "";
+    const artist = explicit || metadata.taggedArtist || releaseArtist || "unknown artist";
     const album = String(track?.albumName || track?.album || "").trim();
     const coverUrl = String(track?.coverUrl || track?.spotifyCoverUrl || track?.albumCoverUrl || "").trim();
     const duration = Number(track?.duration || Math.round(Number(track?.durationMs || 0) / 1000) || baseSong.duration || 0);
@@ -113,7 +114,7 @@ function createLibraryImportRuntime({getSongs, getSong, insertSongs, patchSong, 
     const spotifyUrl = String(sourceInfo?.sourceUrl || track?.sourceUrl || track?.spotifyUrl || (spotifyTrackId ? `https://open.spotify.com/track/${spotifyTrackId}` : "")).trim();
     const cachedCoverPath = await cacheSpotifyCoverImage(coverUrl, spotifyTrackId || track?.id || title || filePath);
     const useSpotifyCover = cachedCoverPath && (!baseSong.coverPath || baseSong.coverSource === "fallback" || baseSong.coverSource === "none");
-    return { ...baseSong, title: title || baseSong.title, artist: artist || baseSong.artist, album: album || baseSong.album || "", coverPath: useSpotifyCover ? cachedCoverPath : baseSong.coverPath, coverSource: useSpotifyCover ? "spotify" : baseSong.coverSource, coverUpdatedAt: useSpotifyCover ? new Date().toISOString() : baseSong.coverUpdatedAt, duration, durationMs: Number(track?.durationMs || duration * 1000 || baseSong.durationMs || 0) || 0, sourceType: require("../discover/track-identity.cjs").selectedYouTubeId(spotifyTrackId) ? "youtube" : "spotify", sourceTrackId: spotifyTrackId, sourceUrl: spotifyUrl, sourceProvider: String(sourceInfo?.sourceProvider || sourceInfo?.provider || "youtube"), sourceProviderUrl: String(sourceInfo?.sourceProviderUrl || sourceInfo?.providerUrl || ""), sourceMatchScore: Number(sourceInfo?.sourceMatchScore ?? sourceInfo?.matchScore ?? 0) || 0 };
+    return { ...baseSong, title: title || baseSong.title, artist, albumArtist: baseSong.albumArtist || releaseArtist || null, album: album || baseSong.album || "", coverPath: useSpotifyCover ? cachedCoverPath : baseSong.coverPath, coverSource: useSpotifyCover ? "spotify" : baseSong.coverSource, coverUpdatedAt: useSpotifyCover ? new Date().toISOString() : baseSong.coverUpdatedAt, duration, durationMs: Number(track?.durationMs || duration * 1000 || baseSong.durationMs || 0) || 0, sourceType: require("../discover/track-identity.cjs").selectedYouTubeId(spotifyTrackId) ? "youtube" : "spotify", sourceTrackId: spotifyTrackId, sourceUrl: spotifyUrl, sourceProvider: String(sourceInfo?.sourceProvider || sourceInfo?.provider || "youtube"), sourceProviderUrl: String(sourceInfo?.sourceProviderUrl || sourceInfo?.providerUrl || ""), sourceMatchScore: Number(sourceInfo?.sourceMatchScore ?? sourceInfo?.matchScore ?? 0) || 0 };
   }
 
   async function importNewAudioFilesFromDirectory(directory, tracks = [], options = {}) {
@@ -137,9 +138,11 @@ function createLibraryImportRuntime({getSongs, getSong, insertSongs, patchSong, 
     const usedCovers = new Set();
     const importedSongs = [];
     for (const filePath of newFiles) importedSongs.push(await makeSongFromFileWithMetadata(filePath, tracks, pixelArtFiles, usedCovers));
-    const changedCount = insertSongs(importedSongs);
     clearFileInfoCache();
-    return { changedCount, importedCount: importedSongs.length, files: newFiles };
+    const pending = newImportSongs(importedSongs, getSongs(), filePath => !isDownloadFileInProgress(filePath) && fileExists(filePath));
+    const changedCount = pending.length ? insertSongs(pending) : 0;
+    const committed = changedCount === pending.length ? pending : pending.filter(song => getSong(song.id)?.filePath === song.filePath);
+    return { changedCount, importedCount: committed.length, files: committed.map(song => song.filePath) };
   }
 
   async function repairSpotifyMetadataForFolder(directory, tracks = [], options = {}) {

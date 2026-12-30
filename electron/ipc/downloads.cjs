@@ -1,9 +1,9 @@
 "use strict";
 const { downloadAudioUrls, downloadSpotifyBatch, cancelActiveDownloads, listDownloadJobs, runDownloadOperation, getDownloadRecoveryRequest, clearDownloadJobs } = require("../downloader.cjs");
-const { finalizeDownloadImport } = require("../runtime/download-imports.cjs");
+const { finalizeDownloadImport, newImportSongs } = require("../runtime/download-imports.cjs");
 const { filePathKey } = require("../runtime/path-identity.cjs");
 
-function registerDownloadsIpc(ipcRouter, { dialog, shell, getWindow, getDownloadDirectory, getPixelArtFiles, getSongs, insertSongs, patchSong, fileExists, isAudioFile, makeSongFromFile, makeSongFromFileWithExactSpotifyTrack, importNewAudioFilesFromDirectory, clearFileInfoCache, listSongsShaped }) {
+function registerDownloadsIpc(ipcRouter, { dialog, shell, getWindow, getDownloadDirectory, getPixelArtFiles, getSongs, insertSongs, fileExists, isAudioFile, makeSongFromFile, makeSongFromFileWithExactSpotifyTrack, importNewAudioFilesFromDirectory, clearFileInfoCache, listSongsShaped }) {
   const runAudioDownload = async (event, payload) => {
     let downloaded;
     try {
@@ -30,17 +30,28 @@ function registerDownloadsIpc(ipcRouter, { dialog, shell, getWindow, getDownload
           existingPaths.add(key);
           imported.push(await makeSongFromFile(file, pixelArtFiles, usedCovers));
         }
-        changedCount = insertSongs(imported);
         clearFileInfoCache();
+        if (imported.length) changedCount = insertSongs(newImportSongs(imported, getSongs(), fileExists));
       }
       if (autoAdd) {
         const refresh = await importNewAudioFilesFromDirectory(downloadFolder, [], { includeSongs: false });
         changedCount += refresh.changedCount;
       }
       const afterSongs = listSongsShaped();
-      finalizeDownloadImport(event, result.downloads, afterSongs);
+      const committedByPath = new Map(afterSongs.map(song => [filePathKey(song.filePath), song]));
+      const missing = new Set();
+      const downloads = result.downloads.map((item, index) => {
+        const song = item.ok && item.filePath ? committedByPath.get(filePathKey(item.filePath)) : undefined;
+        if (autoAdd && item.ok && item.filePath && !song) missing.add(index);
+        return { ...item, importedToLibrary: Boolean(song), librarySongId: song?.id || "" };
+      });
+      finalizeDownloadImport(event, downloads.filter((_, index) => !missing.has(index)), afterSongs);
+      if (missing.size) {
+        const failures = finalizeDownloadImport(event, [...missing].map(index => downloads[index]), afterSongs, "Library import did not commit");
+        [...missing].forEach((index, i) => { downloads[index] = failures[i]; });
+      }
       console.log(`[localitfy download] downloaded=${successfulFiles.length}, changed=${changedCount}, autoAdd=${autoAdd}`);
-      return { ...result, changedCount, songs: afterSongs, autoAdd };
+      return { ...result, downloads, changedCount, songs: afterSongs, autoAdd };
     } catch (error) {
       console.log("[localitfy download error]", error?.stack || error?.message);
       const songs = listSongsShaped();
@@ -91,41 +102,50 @@ function registerDownloadsIpc(ipcRouter, { dialog, shell, getWindow, getDownload
       if (autoAdd && successfulDownloads.length) {
         const pixelArtFiles = getPixelArtFiles();
         const usedCovers = new Set();
-        const importedSongs = [];
-        const existingByPath = new Map(getSongs().map(song => [filePathKey(song.filePath), song]));
+        const staged = new Map();
+        const existingPaths = new Set(getSongs().map(song => filePathKey(song.filePath)));
         for (const { item, track } of successfulDownloads) {
           const filePath = item.filePath;
           importedFilePaths.push(filePath);
+          const key = filePathKey(filePath);
+          if (!key || existingPaths.has(key) || staged.has(key)) continue;
           const spotifyTrackId = String(item.spotifyTrackId || track?.spotifyTrackId || track?.id || "").trim();
-          const existing = existingByPath.get(filePathKey(filePath));
-          if (existing) {
-            importedSongIds.push(existing.id);
-            spotifyImportMap.push({ spotifyTrackId, songId: existing.id, filePath });
-            continue;
-          }
-          const sourceInfo = { sourceTrackId: spotifyTrackId, sourceUrl: String(item.spotifyUrl || track?.spotifyUrl || (spotifyTrackId ? `https://open.spotify.com/track/${spotifyTrackId}` : "")).trim(), sourceProvider: String(item.provider || "youtube"), sourceProviderUrl: String(item.providerUrl || ""), sourceMatchScore: Number(item.matchScore || 0), matchedArtist: item.matchedArtist };
-          const song = await makeSongFromFileWithExactSpotifyTrack(filePath, track, pixelArtFiles, usedCovers, sourceInfo);
-          importedSongs.push(song);
-          existingByPath.set(filePathKey(filePath), song);
-          importedSongIds.push(song.id);
-          spotifyImportMap.push({ spotifyTrackId, songId: song.id, filePath });
-        }
-        changedCount = insertSongs(importedSongs);
-        for (const song of importedSongs) {
-          try {
-            patchSong(song.id, { title: song.title, artist: song.artist, album: song.album, coverPath: song.coverPath, duration: song.duration, sourceType: song.sourceType, sourceTrackId: song.sourceTrackId, sourceUrl: song.sourceUrl, sourceProvider: song.sourceProvider, sourceProviderUrl: song.sourceProviderUrl, sourceMatchScore: song.sourceMatchScore });
-          } catch (error) { console.log("[localitfy spotify metadata patch error]", error?.message || error); }
+          const sourceInfo = { sourceTrackId: spotifyTrackId, sourceUrl: String(item.spotifyUrl || track?.spotifyUrl || (spotifyTrackId ? `https://open.spotify.com/track/${spotifyTrackId}` : "")).trim(), sourceProvider: String(item.provider || "youtube"), sourceProviderUrl: String(item.providerUrl || ""), sourceMatchScore: Number(item.matchScore || 0) };
+          staged.set(key, await makeSongFromFileWithExactSpotifyTrack(filePath, track, pixelArtFiles, usedCovers, sourceInfo));
         }
         clearFileInfoCache();
+        if (staged.size) {
+          // A file watcher or manual import may have committed the same path during metadata/artwork awaits.
+          const newSongs = newImportSongs([...staged.values()], getSongs(), fileExists);
+          if (newSongs.length) changedCount = insertSongs(newSongs);
+        }
       }
-      const importMapBySpotifyId = new Map(spotifyImportMap.map((item) => [String(item.spotifyTrackId || "").trim(), item]).filter(([id]) => Boolean(id)));
-      const importMapByFilePath = new Map(spotifyImportMap.map((item) => [filePathKey(String(item.filePath || "")), item]).filter(([filePath]) => Boolean(filePath)));
-      const finalDownloads = (result.downloads || []).map((item) => {
-        const imported = importMapBySpotifyId.get(String(item?.spotifyTrackId || "").trim()) || (item?.filePath ? importMapByFilePath.get(filePathKey(String(item.filePath))) : null) || null;
-        return { ...item, importedToLibrary: Boolean(imported), librarySongId: imported?.songId || item.librarySongId || "" };
-      });
       const songs = listSongsShaped();
-      finalizeDownloadImport(event, finalDownloads, songs);
+      if (autoAdd) {
+        const committedByPath = new Map(songs.map(song => [filePathKey(song.filePath), song]));
+        for (const {item, track} of successfulDownloads) {
+          const existing = committedByPath.get(filePathKey(item.filePath));
+          if (!existing) continue;
+          const spotifyTrackId = String(item.spotifyTrackId || track?.spotifyTrackId || track?.id || "").trim();
+          importedSongIds.push(existing.id);
+          spotifyImportMap.push({spotifyTrackId, songId:existing.id, filePath:item.filePath});
+        }
+      }
+      const importMapByFilePath = new Map(spotifyImportMap.map(item => [filePathKey(item.filePath), item]));
+      const eligible = new Set(successfulDownloads.map(({item}) => item));
+      const finalDownloads = (result.downloads || []).map(item => {
+        const imported = eligible.has(item) ? importMapByFilePath.get(filePathKey(item.filePath)) : undefined;
+        return { ...item, importedToLibrary: Boolean(imported), librarySongId: imported?.songId || "" };
+      });
+      const missing = new Set();
+      if (autoAdd) finalDownloads.forEach((item, index) => {
+        if (eligible.has(result.downloads[index]) && !item.importedToLibrary) missing.add(index);
+      });
+      finalizeDownloadImport(event, finalDownloads.filter((_, index) => !missing.has(index)), songs);
+      if (missing.size) {
+        const failures = finalizeDownloadImport(event, [...missing].map(index => finalDownloads[index]), songs, "Library import did not commit");
+        [...missing].forEach((index, i) => {finalDownloads[index] = failures[i];});
+      }
       return { ...result, downloads: finalDownloads, changedCount, songs, autoAdd, downloadFolder, importedFilePaths: Array.from(new Set(importedFilePaths.filter(Boolean))), spotifyImportedSongIds: Array.from(new Set(importedSongIds.filter(Boolean))), spotifyImportMap, spotifySourceName: payload?.sourceName || options?.sourceName || "", spotifySourceType: payload?.sourceType || options?.sourceType || "" };
     } catch (error) {
       console.log("[localitfy spotify batch download error]", error?.message || error);

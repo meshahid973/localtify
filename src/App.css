@@ -468,7 +468,11 @@ body.isResizingSidebar{
   transition:
     transform 260ms var(--shell-ease),
     filter 260ms ease,
-    opacity 220ms ease !important;
+    opacity var(--cover-opacity-motion, 220ms) ease;
+}
+
+.coverAura > img.coverImageInstant{
+  --cover-opacity-motion: 0ms;
 }
 
 .coverAura:hover > img{
@@ -1618,7 +1622,6 @@ body::after,
   color: transparent;
   opacity: 0;
   transform: scale(1.018);
-  transition: opacity 240ms ease, transform 360ms ease;
   pointer-events: none;
 }
 

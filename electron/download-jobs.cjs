@@ -34,7 +34,7 @@ function normalizeRequest(request) {
     const track = request.track;
     if (!track || !validTrackIdentity(track.id)) throw new Error("A valid track identity is required");
     result.track = {};
-    for (const key of ["id", "title", "artist", "albumName", "spotifyUrl", "isrc", "coverUrl", "albumCoverUrl", "spotifyCoverUrl"]) {
+    for (const key of ["id", "title", "artist", "albumName", "albumArtist", "spotifyUrl", "isrc", "coverUrl", "albumCoverUrl", "spotifyCoverUrl"]) {
       if (typeof track[key] === "string") result.track[key] = track[key].slice(0, 2000);
     }
     for (const key of ["duration", "durationMs"]) if (Number.isFinite(track[key]) && track[key] >= 0) result.track[key] = track[key];

@@ -5,16 +5,19 @@ import { Cover } from "../covers/Cover";
 import { CollectionArtwork } from "../covers/CollectionArtwork";
 import { LocaltifyStateCard } from "../../shared/ui/LocaltifyViewUi";
 import { formatTime } from "../../shared/utils/format";
-import { splitArtistCredits } from "../artists/artistCredits";
+import { preferredArtistSpelling, songArtistCredits } from "../artists/artistCredits";
+import { selectArtistAlbums } from "../artists/artistAlbums";
 import { splitGenreCredits } from "../genres/genreCredits";
 import { useGenreTaggedSongs } from "../genres/useGenreTaggedSongs";
 import { artistTarget, genreTarget, playableIds, useAppActions } from "../shell/appActions";
 import type { Song } from "../library/song.types";
+import type { LocalAlbumEntry } from "../albums/album.types";
 import { filterCollectionSongs, sortLibrarySongs, type LibrarySortMode } from "../library/librarySort";
 import type { ArtistBio } from "../discover/discover.types";
 import { PageAtmosphere } from "../covers/pageAtmosphere";
 import CollectionHero from "./CollectionHero";
 import TrackList from "./TrackList";
+import AlbumShelf from "./AlbumShelf";
 
 export type SongGroupPageProps = {
   id: string;
@@ -28,20 +31,21 @@ export type SongGroupPageProps = {
 
 const TOP_SONGS = 10;
 
-/** The songs credited to one name (artist or genre), keeping the name as it is written in the tags. */
+/** The songs credited to one name (artist or genre), named with its most used spelling in the tags. */
 function collect(songs: Song[], id: string, credits: (song: Song) => string[]) {
-  let name = "";
+  const spellings = new Map<string, number>();
   const members = songs.filter((song) => credits(song).some((credit) => {
     if (credit.toLocaleLowerCase() !== id) return false;
-    name ||= credit;
+    spellings.set(credit, (spellings.get(credit) || 0) + 1);
     return true;
   }));
-  return { name, members };
+  return { name: preferredArtistSpelling(spellings), members };
 }
 
-export function ArtistPage(props: SongGroupPageProps) {
-  const group = useMemo(() => collect(props.songs, props.id, (song) => splitArtistCredits(song.artist)), [props.songs, props.id]);
-  return <SongGroupBody key={props.id} {...props} kind="artist" name={group.name} members={group.members} loading={false} />;
+export function ArtistPage(props: SongGroupPageProps & { albums: readonly LocalAlbumEntry[] }) {
+  const group = useMemo(() => collect(props.songs, props.id, (song) => songArtistCredits(song)), [props.songs, props.id]);
+  const albums = useMemo(() => selectArtistAlbums(props.albums, group.members, props.id), [props.albums, group.members, props.id]);
+  return <SongGroupBody key={props.id} {...props} kind="artist" name={group.name} members={group.members} albums={albums} loading={false} />;
 }
 
 export function GenrePage(props: SongGroupPageProps) {
@@ -50,7 +54,7 @@ export function GenrePage(props: SongGroupPageProps) {
   return <SongGroupBody key={props.id} {...props} kind="genre" name={group.name} members={group.members} loading={tagged.loading} />;
 }
 
-function SongGroupBody({ kind, name, members, loading, currentId, isPlaying, toggleLike, openPlaylistPicker, openSimilar }: SongGroupPageProps & { kind: "artist" | "genre"; name: string; members: Song[]; loading: boolean }) {
+function SongGroupBody({ kind, name, members, albums = [], loading, currentId, isPlaying, toggleLike, openPlaylistPicker, openSimilar }: SongGroupPageProps & { kind: "artist" | "genre"; name: string; members: Song[]; albums?: readonly LocalAlbumEntry[]; loading: boolean }) {
   const actions = useAppActions();
   const [showAll, setShowAll] = useState(false);
   const [query, setQuery] = useState("");
@@ -86,7 +90,7 @@ function SongGroupBody({ kind, name, members, loading, currentId, isPlaying, tog
         round={kind === "artist"}
         cover={kind === "genre" ? <CollectionArtwork id={`genre:${target.id}`} name={name} songs={members} className="collectionHeroCover" /> : <Cover song={target.coverSong} className="collectionHeroCover" priority="high" />}
         coverSong={target.coverSong}
-        stats={[`${members.length} track${members.length === 1 ? "" : "s"}`, formatTime(duration)].join(" · ")}
+        stats={[`${members.length} track${members.length === 1 ? "" : "s"}`, albums.length ? `${albums.length} album${albums.length === 1 ? "" : "s"}` : "", formatTime(duration)].filter(Boolean).join(" · ")}
         playable={playable.length}
         onPlay={() => actions.playCollection(playbackTarget)}
         onShuffle={() => actions.playCollection(target, { shuffle: true })}
@@ -107,7 +111,7 @@ function SongGroupBody({ kind, name, members, loading, currentId, isPlaying, tog
           <h2>{members.some((song) => song.playCount > 0) ? "Popular" : "Songs"}</h2>
          </div>
         {!shown.length ? <p role="status">No matching tracks.</p> : null}
-        <TrackList songs={shown} currentId={currentId} isPlaying={isPlaying} hideArtist={kind === "artist" ? name : undefined}
+        <TrackList songs={shown} currentId={currentId} isPlaying={isPlaying}
           playFrom={(songId) => actions.playCollection({ ...target, songs: filtered }, { startId: songId })}
           toggleLike={toggleLike} openPlaylistPicker={openPlaylistPicker} />
         {!query.trim() && sort==="library" && popular.length > TOP_SONGS ? (
@@ -116,6 +120,8 @@ function SongGroupBody({ kind, name, members, loading, currentId, isPlaying, tog
           </button>
         ) : null}
       </section>
+
+      {albums.length ? <AlbumShelf title="Albums" albums={albums} /> : null}
 
       {kind === "artist" ? <ArtistAbout name={name} /> : null}
     </section>

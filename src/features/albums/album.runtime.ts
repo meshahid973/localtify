@@ -5,6 +5,7 @@ import { makeLocalId } from "../../shared/storage/localStorage";
 import { prettyMeta, prettyTitle } from "../search/search.utils";
 import { getCardCoverUrl } from "../covers/Cover";
 import { getRendererSafeImageUrl } from "../covers/cover.ambient";
+import { leadArtistCredit, preferredArtistSpelling, songArtistCredits } from "../artists/artistCredits";
 
 
 const UNKNOWN_ALBUM_NAMES = new Set([
@@ -38,12 +39,13 @@ export function isUsefulAlbumName(value: unknown) {
   return normalized.length > 0 && !UNKNOWN_ALBUM_NAMES.has(normalized);
 }
 
+/** The album artist tag, or else the track credit without its guests ("x feat. y" → "x"). */
 export function getAlbumArtist(song: Song) {
-  return normalizeAlbumValue(song.albumArtist || song.artist || "unknown artist") || "unknown artist";
+  return explicitAlbumArtist(song) || normalizeAlbumValue(leadArtistCredit(song.artist)) || "unknown artist";
 }
 
 export function getAlbumYear(song: Song) {
-  const raw = String(song.year || (song as any).date || "").trim();
+  const raw = String(song.year || (song as {date?: string}).date || "").trim();
   const match = raw.match(/(?:19|20)\d{2}/);
   return match?.[0] ?? null;
 }
@@ -164,7 +166,8 @@ function albumDirectoryId(directory: string) {
 }
 
 function albumDiscNumber(song: Song) {
-  if (typeof song.disc === "number" && Number.isInteger(song.disc) && song.disc > 0) return song.disc;
+  const tagged = song.disc;
+  if (typeof tagged === "number" && Number.isInteger(tagged) && tagged > 0) return tagged;
   const label = /(?:^|[\\/])(?:cd|disc|disk)[ ._-]*0*([1-9]\d{0,2})(?:[\\/][^\\/]*$|[ ._-]+[^\\/]*$)/i.exec(song.filePath || "");
   return label ? Number(label[1]) : 1;
 }
@@ -177,34 +180,127 @@ function albumTrackNumber(song: Song) {
   return prefix ? Number(prefix[1]) : 0;
 }
 
-export function buildLocalAlbumEntries(inputSongs: Song[]): LocalAlbumEntry[] {
-  const groups = new Map<string, LocalAlbumEntry>();
-  const folderArtists = new Map<string, Set<string>>();
+type CreditTally = Map<string, { count: number; spellings: Map<string, number> }>;
+type AlbumFolderStats = { tracks: number; leads: CreditTally; credits: CreditTally; tagged: Map<string, string>; taggedSlots: Set<string>; years: Set<string> };
+const exactAlbumPart = (value: unknown) => normalizeAlbumValue(value).normalize("NFC").toLowerCase();
+function albumFolderKey(title: string, directory: string) {
+  return exactAlbumPart(title) + "\0" + directory;
+}
+function explicitAlbumArtist(song: Song) {
+  const value = normalizeAlbumValue(song.albumArtist);
+  return /^(?:unknown|unknown artist|n\/a|untitled)$/i.test(value) ? "" : value;
+}
+function albumAnchor(stats: AlbumFolderStats | undefined, title: string, directory: string, song: Song) {
+  // A generic download directory can include unrelated albums with the same title.
+  // Only use a sole explicit album-level tag from a dedicated same-title release folder.
+  if (!stats || stats.tagged.size !== 1 || stats.years.size > 1) return "";
+  const folder = directory.split("/").at(-1);
+  const name = stats.tagged.values().next().value || "";
+  if (exactAlbumPart(name) === exactAlbumPart(leadArtistCredit(song.artist))) return name;
+  const track = albumTrackNumber(song);
+  // A different performer claiming an already occupied position is not a proven
+  // track of this release. Avoid absorbing alternate versions or mismatches.
+  if (track && stats.taggedSlots.has(albumDiscNumber(song) + ":" + track)) return "";
+  return exactAlbumPart(folder) === exactAlbumPart(title) ? name : "";
+}
+
+function tallyCredit(tally: CreditTally, name: string) {
+  if (!name || name.toLocaleLowerCase() === "unknown artist") return;
+  const key = exactAlbumPart(name);
+  const entry = tally.get(key) || { count: 0, spellings: new Map<string, number>() };
+  entry.count += 1;
+  entry.spellings.set(name, (entry.spellings.get(name) || 0) + 1);
+  tally.set(key, entry);
+}
+
+function mostCredited(tally: CreditTally) {
+  let best: { count: number; spellings: Map<string, number> } | null = null;
+  for (const entry of tally.values()) if (!best || entry.count > best.count) best = entry;
+  return best;
+}
+
+/**
+ * Who an untagged album folder belongs to. A whole lead credit on most of the tracks wins
+ * ("Madvillain" over three "Madlib & MF DOOM" tracks), then any single artist on most of them
+ * (an explicitly credited guest shared across tracks). Only folders with no such artist are compilations, so one
+ * stray duet, mis-tagged download or "unknown artist" track no longer turns an album into Various Artists.
+ */
+function albumFolderArtist(stats: AlbumFolderStats): string | null {
+  for (const tally of [stats.leads, stats.credits]) {
+    const best = mostCredited(tally);
+    if (best && best.count * 2 > stats.tracks) return preferredArtistSpelling(best.spellings);
+  }
+  return stats.leads.size > 1 ? null : "";
+}
+
+type AlbumIdentity = {
+  title: string;
+  albumArtist: string;
+  groupKey: string;
+  directory: string;
+  compilation: boolean;
+  distinctYear: string;
+  ambiguous: boolean;
+};
+
+function visitAlbumIdentities(inputSongs: readonly Song[], visit: (song: Song, identity: AlbumIdentity) => void) {
+  const folders = new Map<string, AlbumFolderStats>();
 
   for (const song of inputSongs) {
-    if (!isPlayableSong(song) || !isUsefulAlbumName(song.album) || normalizeAlbumValue(song.albumArtist)) continue;
+    if (!isPlayableSong(song) || !isUsefulAlbumName(song.album)) continue;
     const directory = songAlbumDirectory(song);
     if (!directory) continue;
-    const group = albumKeyPart(song.album) + "\0" + directory;
-    let artists = folderArtists.get(group);
-    if (!artists) { artists = new Set(); folderArtists.set(group, artists); }
-    artists.add(albumKeyPart(song.artist || "unknown artist"));
+    const group = albumFolderKey(song.album, directory);
+    let stats = folders.get(group);
+    if (!stats) { stats = { tracks: 0, leads: new Map(), credits: new Map(), tagged: new Map(), taggedSlots: new Set(), years: new Set() }; folders.set(group, stats); }
+    const year = getAlbumYear(song);
+    if (year) stats.years.add(year);
+    const tag = explicitAlbumArtist(song);
+    if (tag) {
+      stats.tagged.set(exactAlbumPart(tag), tag);
+      const track = albumTrackNumber(song);
+      if (track) stats.taggedSlots.add(albumDiscNumber(song) + ":" + track);
+      continue;
+    }
+    stats.tracks += 1;
+    tallyCredit(stats.leads, leadArtistCredit(song.artist));
+    for (const name of songArtistCredits(song)) tallyCredit(stats.credits, name);
   }
+  const folderArtists = new Map<string, string | null>();
+  for (const [group, stats] of folders) folderArtists.set(group, albumFolderArtist(stats));
 
   inputSongs.forEach((song) => {
     if (!isPlayableSong(song) || !isUsefulAlbumName(song.album)) return;
 
     const title = normalizeAlbumValue(song.album);
     const directory = songAlbumDirectory(song);
-    const folderKey = albumKeyPart(title) + "\0" + directory;
-    const albumCredit = normalizeAlbumValue(song.albumArtist);
-    const compilation = !albumCredit &&
-      Boolean(directory && (folderArtists.get(folderKey)?.size || 0) > 1);
-    const albumArtist = albumCredit || (compilation ? "Various Artists" : getAlbumArtist(song));
-    const key = compilation
-      ? albumKeyPart(title) + "__various_" + albumDirectoryId(directory)
-      : albumKeyPart(title) + "__" + albumKeyPart(albumArtist);
-    const existing = groups.get(key);
+    const folderKey = albumFolderKey(title, directory);
+    const tagged = explicitAlbumArtist(song);
+    const stats = folders.get(folderKey);
+    const anchor = tagged ? "" : albumAnchor(stats, title, directory, song);
+    // Ambiguous tagged albums and editions must not absorb untagged neighbors.
+    const ambiguous = !tagged && Boolean(stats?.tagged.size && !anchor);
+    const folderArtist = !tagged && !anchor && directory ? folderArtists.get(folderKey) : undefined;
+    const albumArtist = tagged || anchor || (folderArtist === null ? "Various Artists" : folderArtist || getAlbumArtist(song));
+    const compilation = folderArtist === null || exactAlbumPart(albumArtist) === "various artists";
+    const distinctYear = stats && stats.years.size > 1 ? "__edition_" + (getAlbumYear(song) || "unknown") : "";
+    const groupKey = JSON.stringify([exactAlbumPart(title), exactAlbumPart(albumArtist), compilation || ambiguous ? directory : "", distinctYear, ambiguous]);
+    visit(song, { title, albumArtist, groupKey, directory, compilation, distinctYear, ambiguous });
+  });
+}
+
+export function albumIdentityKeys(inputSongs: readonly Song[]) {
+  const bySong = new Map<string, string>();
+  visitAlbumIdentities(inputSongs, (song, { albumArtist, groupKey }) => {
+    if (exactAlbumPart(albumArtist) !== "unknown artist") bySong.set(song.id, groupKey);
+  });
+  return bySong;
+}
+
+export function buildLocalAlbumEntries(inputSongs: Song[]): LocalAlbumEntry[] {
+  const groups = new Map<string, LocalAlbumEntry>();
+  visitAlbumIdentities(inputSongs, (song, { title, albumArtist, groupKey, directory, compilation, distinctYear, ambiguous }) => {
+    const existing = groups.get(groupKey);
 
     if (existing) {
       existing.songs.push(song);
@@ -220,8 +316,11 @@ export function buildLocalAlbumEntries(inputSongs: Song[]): LocalAlbumEntry[] {
       return;
     }
 
-    groups.set(key, {
-      id: key,
+    const key = compilation ? albumKeyPart(title) + "__various_" + albumDirectoryId(directory)
+      : albumKeyPart(title) + "__" + albumKeyPart(albumArtist);
+    const displayId = key + distinctYear + (ambiguous ? "__unassigned_" + albumDirectoryId(directory) : "");
+    groups.set(groupKey, {
+      id: displayId,
       title,
       artist: prettyMeta(albumArtist),
       albumArtist,
@@ -234,8 +333,11 @@ export function buildLocalAlbumEntries(inputSongs: Song[]): LocalAlbumEntry[] {
     });
   });
 
-  return [...groups.values()].map((album) => ({
+  const idCounts = new Map<string, number>();
+  for (const album of groups.values()) idCounts.set(album.id, (idCounts.get(album.id) || 0) + 1);
+  return [...groups.entries()].map(([groupKey, album]) => ({
     ...album,
+    id: (idCounts.get(album.id) || 0) > 1 ? album.id + "__" + encodeURIComponent(groupKey) : album.id,
     coverSong: pickAlbumCoverSong(album.songs),
     songs: album.songs.map(song => ({song, disc: albumDiscNumber(song), track: albumTrackNumber(song), added: getSongAddedTime(song)}))
       .sort((a,b) => a.disc - b.disc || (a.track || Infinity) - (b.track || Infinity) || a.added - b.added)

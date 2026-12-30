@@ -6,6 +6,7 @@ import { nextPixelArtForSong, pixelArtForSong } from "./cover.runtime";
 import { runtimePixelArtImageUrl } from "./pixelArt";
 import { prettyTitle } from "../search/search.utils";
 import { toCssUrl } from "../../shared/utils/format";
+import { confirmCoverReady, coverPresentation, decodeCurrentCover, type ReadyCover } from "./coverReadiness";
 import { observeArtwork, retainThumbnail, useCompletedThumbnail, type ThumbnailSize } from "./thumbnailResource";
 
 export type CoverImagePriority = "auto" | "high" | "low";
@@ -23,11 +24,16 @@ export function getCardCoverCssUrl(song?: Song | null) {
   return `url("${coverUrl.replace(/["\\]/g, "\\$&")}")`;
 }
 
-export const Cover = memo(function Cover({ song, className, priority = "auto", preferThumbnail = false, fallbackMode = "illustration" }: { song: Song | null; className: string; priority?: CoverImagePriority; preferThumbnail?: boolean; fallbackMode?: "illustration" | "monogram" }) {
+type CoverProps = { song: Song | null; className: string; priority?: CoverImagePriority; preferThumbnail?: boolean; fallbackMode?: "illustration" | "monogram" };
+
+export const Cover = memo(function Cover(props: CoverProps) {
+  return <SongCover key={props.song?.id || ""} {...props} />;
+});
+
+function SongCover({ song, className, priority = "auto", preferThumbnail = false, fallbackMode = "illustration" }: CoverProps) {
   const [failedSources, setFailedSources] = useState<Record<string, boolean>>({});
-  // Readiness is tied to the URL that actually loaded. A song update that keeps the same URL must not
-  // hide the image again: the mounted <img> would never fire another load event.
-  const [loadedSrc, setLoadedSrc] = useState("");
+  const [loaded, setLoaded] = useState<ReadyCover | null>(null);
+  const decoding = useRef(new WeakSet<HTMLImageElement>());
   const isImmediateCover = priority === "high" || (priority === "auto" && /\b(heroArt|smallArt)\b/.test(className));
   const coverLoadingMode = isImmediateCover ? "eager" : "lazy";
   const coverFetchPriority = isImmediateCover ? "high" : "low";
@@ -69,15 +75,33 @@ export const Cover = memo(function Cover({ song, className, priority = "auto", p
     }
   }
   const hasCover = Boolean(coverSrc);
-  const imageReady = hasCover && loadedSrc === coverSrc;
+  const owner = songId || "";
+  const {imageReady, previousSrc, showsArt, instant} = coverPresentation(loaded, owner, coverSrc, failedSources);
   const imageRef = useRef<HTMLImageElement>(null);
-  // A memory/disk-cached image may already be complete before its load handler.
+  function failCover() {
+    setLoaded(previous => previous?.src === coverSrc ? null : previous);
+    setFailedSources(previous => ({...previous, [coverSrc]: true}));
+  }
+  function prepareCover(image: HTMLImageElement) {
+    if (decoding.current.has(image)) return;
+    const isCurrent = () => imageRef.current === image && image.getAttribute("src") === coverSrc;
+    if (!isCurrent()) return;
+    decoding.current.add(image);
+    void decodeCurrentCover(image, isCurrent).then(result => {
+      decoding.current.delete(image);
+      if (!isCurrent()) return;
+      if (result === "ready") setLoaded(previous => confirmCoverReady(previous, owner, coverSrc, failedSources));
+      if (result === "failed") failCover();
+    });
+  }
   useLayoutEffect(() => {
+    if (!coverSrc && loaded) setLoaded(null);
     const image = imageRef.current;
-    if (image?.complete && image.naturalWidth > 0) setLoadedSrc(coverSrc);
-  }, [coverSrc]);
+    if (!imageReady && image?.complete && image.naturalWidth > 0) prepareCover(image);
+  }, [coverSrc, imageReady, loaded]);
   const fallback = song ? prettyTitle(song.title, 1).slice(0, 1) || "?" : "?";
-  const style = hasCover ? ({ "--cover-art-url": toCssUrl(coverSrc), "--cover-url": toCssUrl(coverSrc) } as CSSProperties) : undefined;
+  const ambientSrc = previousSrc || coverSrc;
+  const style = ambientSrc ? ({ "--cover-art-url": toCssUrl(ambientSrc), "--cover-url": toCssUrl(ambientSrc) } as CSSProperties) : undefined;
 
   useEffect(() => {
     setFailedSources(previous => Object.keys(previous).length ? {} : previous);
@@ -86,7 +110,7 @@ export const Cover = memo(function Cover({ song, className, priority = "auto", p
   return (
     <div
       ref={anchor}
-      className={`coverAura ${className} ${hasCover ? "hasCover" : "noCover"} ${imageReady ? "coverReady" : "coverLoading"}`}
+      className={`coverAura ${className} ${hasCover ? "hasCover" : "noCover"} ${showsArt ? "coverReady" : "coverLoading"}`}
       style={style}
       data-cover-title={song?.title ?? "localtify"}
     >
@@ -94,11 +118,17 @@ export const Cover = memo(function Cover({ song, className, priority = "auto", p
         {fallback}
       </span>
 
-      {hasCover ? (
+      {/* One keyed list so React keeps the already-decoded <img> node when a newer source is layered on top. */}
+      {[
+        previousSrc ? (
+          <img key={previousSrc} className={`coverImage isLoaded ${loaded?.instant ? "coverImageInstant" : ""}`} src={previousSrc} alt="" aria-hidden="true"
+            width={coverIntrinsicSize} height={coverIntrinsicSize} draggable={false} decoding="async" referrerPolicy="no-referrer" />
+        ) : null,
+        hasCover ? (
         <img
           key={coverSrc}
           ref={imageRef}
-          className={`coverImage ${imageReady ? "isLoaded" : ""}`}
+          className={`coverImage ${imageReady ? "isLoaded" : ""} ${instant ? "coverImageInstant" : ""}`}
           src={coverSrc}
           alt=""
           width={coverIntrinsicSize}
@@ -108,10 +138,13 @@ export const Cover = memo(function Cover({ song, className, priority = "auto", p
           decoding="async"
           fetchPriority={coverFetchPriority}
           referrerPolicy="no-referrer"
-          onLoad={() => setLoadedSrc(coverSrc)}
-          onError={() => setFailedSources((old) => ({ ...old, [coverSrc]: true }))}
+          onLoad={event => prepareCover(event.currentTarget)}
+          onError={event => {
+            if (imageRef.current === event.currentTarget) failCover();
+          }}
         />
-      ) : null}
+        ) : null
+      ]}
     </div>
   );
-});
+}

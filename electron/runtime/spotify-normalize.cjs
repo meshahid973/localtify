@@ -14,17 +14,22 @@ function parseSpotifyUrl(rawUrl) {
   return null;
 }
 
-function shapeSpotifyTrack(track, fallbackAlbumName = "", fallbackCoverUrl = "") {
+function shapeSpotifyTrack(track, parentAlbum) {
   if (!track?.name) return null;
   const artists = Array.isArray(track.artists) ? track.artists.map((artist) => artist?.name).filter(Boolean).join(", ") : "";
-  const coverUrl = bestSpotifyImage(track.album?.images) || bestSpotifyImage(track.images) || String(track.coverUrl || track.spotifyCoverUrl || track.albumCoverUrl || fallbackCoverUrl || "");
+  const album = track.album || parentAlbum;
+  const albumCredits = album?.artists;
+  const singleCredit = Array.isArray(albumCredits) && albumCredits.length === 1 ? String(albumCredits[0]?.name || "").trim() : "";
+  const albumArtist = ["album", "single"].includes(album?.album_type) && !/^(?:various artists|unknown artist)$/i.test(singleCredit) ? singleCredit : "";
+  const coverUrl = bestSpotifyImage(album?.images) || bestSpotifyImage(track.images) || String(track.coverUrl || track.spotifyCoverUrl || track.albumCoverUrl || "");
   return {
     id: String(track.id || `${track.name}-${artists}-${track.duration_ms || 0}`),
     title: String(track.name || "unknown track"),
     name: String(track.name || "unknown track"),
     artist: artists,
     artists,
-    albumName: String(track.album?.name || fallbackAlbumName || ""),
+    albumName: String(album?.name || ""),
+    albumArtist,
     coverUrl,
     albumCoverUrl: coverUrl,
     spotifyCoverUrl: coverUrl,

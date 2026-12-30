@@ -7,7 +7,7 @@ import { PageHeader } from "../../shared/ui/PageHeader";
 import { ArcDropdownMenu } from "../../shared/ui/ArcDropdownMenu";
 import { prettyMeta } from "../search/search.utils";
 import { artistTarget, useAppActions, firstCover } from "../shell/appActions";
-import { splitArtistCredits } from "./artistCredits";
+import { preferredArtistSpelling, songArtistCredits } from "./artistCredits";
 import "../../shared/ui/collection-layout.css";
 import "./artists.css";
 
@@ -21,12 +21,13 @@ type ArtistEntry = {
 };
 
 function buildArtists(songs: Song[]): ArtistEntry[] {
-  const groups = new Map<string, { name: string; songs: Song[]; albums: Set<string> }>();
+  const groups = new Map<string, { spellings: Map<string, number>; songs: Song[]; albums: Set<string> }>();
 
   for (const song of songs) {
-    for (const name of splitArtistCredits(song.artist)) {
+    for (const name of songArtistCredits(song)) {
       const id = name.toLocaleLowerCase();
-      const group = groups.get(id) || { name, songs: [], albums: new Set<string>() };
+      const group = groups.get(id) || { spellings: new Map<string, number>(), songs: [], albums: new Set<string>() };
+      group.spellings.set(name, (group.spellings.get(name) || 0) + 1);
       group.songs.push(song);
       const album = song.album?.trim().toLocaleLowerCase();
       if (album && !["unknown","unknown album","local files"].includes(album)) group.albums.add(album);
@@ -37,7 +38,7 @@ function buildArtists(songs: Song[]): ArtistEntry[] {
   return [...groups.entries()]
     .map(([id, group]) => ({
       id,
-      name: group.name,
+      name: preferredArtistSpelling(group.spellings),
       songs: group.songs,
       albumCount: group.albums.size,
       playCount: group.songs.reduce((sum, song) => sum + Math.max(0, Number(song.playCount) || 0), 0),

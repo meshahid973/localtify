@@ -58,6 +58,7 @@ export type SpotifyTrack = {
   duration?: number;
   durationMs?: number;
   albumName?: string;
+  albumArtist?: string;
   coverUrl?: string;
   albumCoverUrl?: string;
   spotifyCoverUrl?: string;

@@ -283,7 +283,7 @@ export default function AppShell(props: AppShellProps) {
                       openEditAlbumBuilder={albums.openEditAlbumBuilder} />
                   : <AlbumsView {...albums} />) : null}
                 {view === "artists" ? (detail?.kind === "artist"
-                  ? <ArtistPage key={detail.id} id={detail.id} {...pageProps} openSimilar={openSimilarSongs} />
+                  ? <ArtistPage key={detail.id} id={detail.id} {...pageProps} albums={albums.localAlbums} openSimilar={openSimilarSongs} />
                   : <ArtistsView {...artists} />) : null}
                 {view === "genres" ? (detail?.kind === "genre"
                   ? <GenrePage key={detail.id} id={detail.id} {...pageProps} openSimilar={openSimilarSongs} />
@@ -349,7 +349,7 @@ function ShellDialogs({ modals, menu, actions, albums, collections, downloads, t
           : openSimilarSongs(playableIds(target.songs), `${target.kind}:${target.id}`, target.title)} />
       {tagSearchSong ? <Suspense fallback={null}><TagSearchDialog key={tagSearchSong.id} song={tagSearchSong} onClose={() => setTagSearchSong(null)} /></Suspense> : null}
       {albumTag ? <Suspense fallback={null}><AlbumTagSearchDialog key={albumTag.id} album={albumTag} onClose={() => setAlbumTag(null)} /></Suspense> : null}
-      {albumPlaylist ? <Suspense fallback={null}><AlbumPlaylistDialog key={albumPlaylist.id} album={albumPlaylist} playlists={collections.playlists} songsById={modals.playlistPicker.songsById}
+      {albumPlaylist ? <Suspense fallback={null}><AlbumPlaylistDialog key={albumPlaylist.id} album={albumPlaylist} playlists={collections.playlists} songsById={modals.playlistPicker.songsById} albumIds={modals.playlistPicker.albumIds}
         onAdd={collections.addAlbumToPlaylist} onCreate={collections.createPlaylistFromAlbum} onClose={() => setAlbumPlaylist(null)} /></Suspense> : null}
       {albumCompletion ? <Suspense fallback={null}><AlbumTracksDialog key={albumCompletion.id}
         request={{ songIds: albumCompletion.songs.map(song => song.id), title: albumCompletion.title, artist: albumCompletion.artist, label: albumCompletion.title }}

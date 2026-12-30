@@ -1,5 +1,5 @@
 import type { Song } from "../library/song.types";
-import { splitArtistCredits } from "../artists/artistCredits";
+import { songArtistCredits } from "../artists/artistCredits";
 import { splitGenreCredits } from "./genreCredits";
 
 export type GenreEntry = {
@@ -49,7 +49,7 @@ export function buildGenres(songs: Song[]): GenreEntry[] {
       id,
       ...group,
       artistCount: new Set(
-        group.songs.flatMap((song) => splitArtistCredits(song.artist)).map((name) => name.toLocaleLowerCase())
+        group.songs.flatMap((song) => songArtistCredits(song)).map((name) => name.toLocaleLowerCase())
       ).size,
       playCount: group.songs.reduce((total, song) => total + Math.max(0, Number(song.playCount) || 0), 0),
       addedAt: group.songs.reduce((latest, song) => Math.max(latest, timeOf(song.dateAdded)), 0),
