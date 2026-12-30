@@ -380,7 +380,11 @@ function createSyncServer({ repositories, coverPath, statePath, serverName = "co
     const device = deviceForRequest(request);
     if (!device) return send(response, 401, { error: "This phone is not paired with this Mac" });
 
+    const redirectsAware = request.headers["x-localtify-song-redirects"] === "1";
+    const needsRedirectUpgrade = () => !redirectsAware && repositories.sync.listSongRedirects?.().length;
+    const requireRedirectUpgrade = () => send(response, 426, {code:"SONG_REDIRECT_UPGRADE",error:"Update the Android app before syncing merged songs. Pending edits were kept."});
     if (request.method === "GET" && route === "/v1/snapshot") {
+      if (needsRedirectUpgrade()) return requireRedirectUpgrade();
       const data = await snapshotAsync(request.headers["x-localtify-smart-playlists"] === "1");
       device.lastSyncAt = now();
       writeState();
@@ -389,6 +393,7 @@ function createSyncServer({ repositories, coverPath, statePath, serverName = "co
     }
     if (request.method === "POST" && route === "/v1/changes") {
       const body = await readJson(request);
+      if (needsRedirectUpgrade()) return requireRedirectUpgrade();
       const receipt = repositories.sync.applyBatch(device.id, body.sequence, sha256(JSON.stringify(body)), () => applyChanges(body));
       // UI refreshes and scrobbling must not escape a rolled-back database transaction or run again on replay.
       if (!receipt.replayed) {

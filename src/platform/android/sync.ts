@@ -80,7 +80,7 @@ async function call<T>(path: string, options: { method?: string; body?: unknown;
     response = await LocaltifyNative.request({
       url: `${base}${path}`,
       method: options.method || "GET",
-      headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}), ...(path === "/v1/snapshot" ? {"X-Localtify-Smart-Playlists":"1"} : {}) },
+      headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}), ...(path === "/v1/snapshot" ? {"X-Localtify-Smart-Playlists":"1"} : {}), ...(path === "/v1/snapshot" || path === "/v1/changes" ? {"X-Localtify-Song-Redirects":"1"} : {}) },
       body: options.body === undefined ? undefined : JSON.stringify(options.body),
       timeoutMs: 60000
     });

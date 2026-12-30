@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import fs from "node:fs";
-import { receiptDatabase, receiptRepository, syncFixture } from "../helpers/phone-sync-fixture.mjs";
+import { receiptDatabase, receiptRepository, syncFixture, send } from "../helpers/phone-sync-fixture.mjs";
 
 const plain = (value) => JSON.parse(JSON.stringify(value));
 const once = (action) => {
@@ -491,6 +491,13 @@ test("merged song aliases retain offline counts, playlist edits and event comple
     await f.phone.flushWrites();
     f.mergeSongs("b","a");
     await f.restartServer();
+    const oldHeaders = {Authorization:"Bearer "+f.phone.pairing.token};
+    const oldSnapshot = await send({url:f.url+"/v1/snapshot",headers:oldHeaders});
+    assert.equal(oldSnapshot.status,426,"old playlist merge clients must upgrade, keeping their journal");
+    const oldWrite = await send({url:f.url+"/v1/changes",method:"POST",headers:oldHeaders,body:JSON.stringify({sequence:2,songs:{a:{playCountDelta:7}}})});
+    assert.equal(oldWrite.status,426);
+    assert.equal(f.repositories.songs.get("b").playCount,6);
+
     f.hooks.afterChanges = once(() => {
       // A late edit during the first POST must rebase onto the survivor.
       f.phone.patchSong("a",{playCount:10,title:"Edited while syncing"});
