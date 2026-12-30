@@ -113,9 +113,12 @@ test("server: pairing, auth, snapshot, file download and applying phone changes"
     assert.equal(await (await fetch(url("/v1/audio/a"), { headers: auth })).text(), "audio-bytes");
 
     const event = { id: "e1", sessionId: "s", songId: "a", startedAt: 1, updatedAt: 2, endedAt: 2, msListened: 1, outcome: "ended", contextType: "library", contextId: null };
+    const rejected = await post("/v1/changes", {sequence:1,songs:{a:{playCountDelta:3},missing:{liked:true}}}, paired.token);
+    assert.equal(rejected.status,400);
+    assert.equal(library.songs[0].playCount,2, "the unresolvable batch changed nothing");
     const applied = await (await post("/v1/changes", {
       sequence: 1,
-      songs: { a: { liked: true, playCountDelta: 3, title: 7, filePath: "/etc/passwd" }, missing: { liked: true } },
+      songs: { a: { liked: true, playCountDelta: 3, title: 7, filePath: "/etc/passwd" } },
       playlists: { put: [playlist("p", ["a", "a"], "edited"), playlist("new", [])], delete: [] },
       playEvents: [event]
     }, paired.token)).json();
@@ -181,7 +184,7 @@ test("server: paired phones can use the Mac's features, only the listed ones, an
     assert.equal(snapshot.platform, process.platform);
     assert.equal((await (await fetch(`http://127.0.0.1:${port}/v1/hello`)).json()).platform, process.platform);
 
-    const play = (id, outcome) => ({ id, sessionId: "s", songId: "a", startedAt: 1, updatedAt: 2, endedAt: 2, msListened: 40000, outcome, contextType: "library", contextId: null });
+    const play = (id, outcome) => ({ id, sessionId: "s", songId: "a", startedAt: 1, updatedAt: 60001, endedAt: outcome === "active" ? null : 60001, msListened: 40000, outcome, contextType: "library", contextId: null });
     await post("/v1/changes", { sequence: 1, playEvents: [play("done", "ended"), play("still-playing", "active")] }, token);
     assert.deepEqual(scrobbled, ["done"]);
   } finally {
@@ -216,14 +219,35 @@ test("snapshot captures playlists before file metadata awaits", async () => {
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
+test("compact journals recover edits, removals and additions without storing unrelated playlists", () => {
+  const smart = compile("src/features/playlists/smartPlaylist.ts", {"../search/search.utils":{}});
+  const {encodePlaylistRecovery, decodePlaylistRecovery} = compile("src/features/playlists/playlistJournal.ts", {"./playlistMerge":playlistMerge,"./smartPlaylist":smart});
+  const old = playlist("p", ["a","b","c"]), untouched = playlist("q", ["other"]), removed = playlist("r", ["x"]), added = playlist("new", ["z"]);
+  const base = [old, untouched, removed], changed = {...old, name:"renamed", songIds:["b","c","d"]}, draft = [added, changed, untouched];
+  const encoded = JSON.stringify(encodePlaylistRecovery(base,draft));
+  assert.ok(!encoded.includes("other"),"unchanged membership never enters a local edit journal");
+  const recovery = decodePlaylistRecovery(JSON.parse(encoded));
+  for (const remote of [base, [], [untouched, {...old,songIds:["a","b","c","e"]}, {...removed,name:"remote edit"}], draft]) {
+    const actual = playlistMerge.rebasePlaylists(recovery.base,recovery.draft,remote);
+    const expected = playlistMerge.rebasePlaylists(base,draft,remote);
+    assert.deepEqual(plain(actual),plain(expected),"same three-way result as legacy incl concurrent deletion and replay");
+  }
+  assert.deepEqual(plain(decodePlaylistRecovery({base,draft})),{base,draft},"old format is still recoverable");
+  const rename = encodePlaylistRecovery(base,[{...old,name:"new name"},untouched,removed]);
+  assert.deepEqual(plain(rename.draft),[{id:"p",name:"new name"}]);
+  assert.equal(decodePlaylistRecovery({...rename,version:999}),null);
+  assert.equal(decodePlaylistRecovery({...rename,draft:[{id:"p",members:[500,1,[]]}]}),null);
+  assert.equal(decodePlaylistRecovery({...rename,draft:[{id:"p"},{id:"p"}]}),null);
+});
+
 test("playlist persistence rebases a conflicting database write and retains both edits", async () => {
   const {createPlaylistPersistence} = compile("src/features/playlists/playlistPersistence.ts", {"./playlistMerge":playlistMerge});
   let remote = [playlist("p", ["1"])];
-  let conflict = true;
+  let conflict = true, reads = 0;
   let shown;
   let journal;
   const controller = createPlaylistPersistence({
-    read: async () => plain(remote),
+    read: async () => {reads++; return plain(remote);},
     save: async (next) => { if (conflict) { conflict = false; remote = [playlist("p", ["1", "3"])]; throw Error("Playlist conflict"); } remote = plain(next); return remote; },
     publish: next => {shown = plain(next);}, journal: (base,draft) => {journal = [plain(base),plain(draft)];}, failed: error => {throw error;}
   });
@@ -232,8 +256,31 @@ test("playlist persistence rebases a conflicting database write and retains both
   assert.equal(await controller.flush(),true);
   assert.deepEqual([...shown[0].songIds].sort(),["1","2","3"]);
   assert.deepEqual(journal[0],journal[1]);
+  assert.equal(reads,1,"only conflicts require a separate read before save");
+  await controller.flush();
+  assert.equal(reads,1,"flushing an already committed library does not refetch it");
 });
 
+
+test("a failed notification refresh is retried even after the local write committed", async () => {
+  const {createPlaylistPersistence} = compile("src/features/playlists/playlistPersistence.ts", {"./playlistMerge":playlistMerge});
+  let remote = [playlist("p", ["a"])], refreshDown = true;
+  const controller = createPlaylistPersistence({
+    read: async () => {if (refreshDown) throw Error("unavailable"); return remote;},
+    save: async next => {
+      remote = [...next, playlist("q", ["b"])];
+      controller.remote(remote);
+      return next;
+    },
+    publish() {}, journal() {}, failed() {}
+  });
+  controller.initialize(remote);
+  controller.set([{...remote[0], name:"renamed"}]);
+  assert.equal(await controller.flush(), false);
+  refreshDown = false;
+  assert.equal(await controller.flush(), true);
+  assert.deepEqual(plain(controller.current()), remote);
+});
 
 test("playlist concurrent independent reorder and additions retain both changes", () => {
   assert.deepEqual(plain(merge.mergeSongIds(["a","b","c","d"], ["a","b","d","c","x"], ["b","a","c","d","y"])), ["b","a","d","y","c","x"]);
@@ -279,6 +326,7 @@ test("playlist persistence does not acknowledge edits until committed", async ()
   controller.initialize(remote);
   controller.set([playlist("p", ["1","2"])]);
   assert.deepEqual(plain(controller.committed()[0].songIds), ["1"]);
+  await Promise.resolve();
   controller.set([playlist("p", ["1","2","3"])]);
   release();
   assert.equal(await controller.flush(), true);

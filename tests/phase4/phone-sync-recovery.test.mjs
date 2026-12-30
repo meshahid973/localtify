@@ -336,6 +336,7 @@ test("desktop edits after the snapshot trigger a safe playlist rebase without re
     f.hooks.beforeRequest = async request => {
       if (request.url.endsWith("/v1/changes")) {
         f.hooks.beforeRequest = undefined;
+        f.insertSong({id:"b"});
         f.repositories.playlists.save([{...p,songIds:["a","b"]}]);
       }
     };
@@ -370,5 +371,192 @@ test("abandoning an unavailable computer archives uncertain changes without repl
     await f.sync.syncNow();
     assert.equal(f.repositories.songs.get("a").playCount,5);
     assert.equal(f.requests.length,1);
+  } finally {await f.close();}
+});
+
+test("ordinary unpair and same-library re-pair preserve offline work, even after a desktop restart", async () => {
+  const f = await syncFixture();
+  try {
+    const owner = f.phone.owner.libraryId;
+    await f.sync.forgetMac();
+    f.phone.patchSong("a", {playCount: 4});
+    f.phone.recordPlayEvent(play("ended"));
+    await f.phone.flushWrites();
+    await f.restartServer(); await f.restartPhone();
+    await f.sync.pairWithMac(f.url, f.server.newPairingCode().code);
+    await f.sync.syncNow();
+    assert.equal(f.sync.getSyncProgress().phase, "done");
+    assert.equal(f.phone.owner.libraryId, owner);
+    assert.equal(f.repositories.songs.get("a").playCount, 4);
+    assert.equal(f.scrobbled.length, 1);
+  } finally { await f.close(); }
+});
+
+test("a different desktop cannot receive the old playlist, edits or listening history after unpair", async () => {
+  const a = await syncFixture(), b = await syncFixture();
+  try {
+    await a.sync.forgetMac();
+    a.phone.patchSong("a", {playCount: 10});
+    a.phone.recordPlayEvent(play("ended"));
+    a.phone.savePlaylists([{id:"private-playlist", name:"Only in A", songIds:["a"], createdAt: 1}]);
+    await a.phone.flushWrites(); await a.restartPhone();
+    const code = b.server.newPairingCode().code;
+    await assert.rejects(a.sync.pairWithMac(b.url, code), /different desktop library/i);
+    assert.equal(a.phone.pairing, null);
+    assert.equal(a.phone.pendingEvents.length, 1);
+    assert.equal(await a.sync.pairWithMac(b.url, code, () => true), true);
+    await a.sync.syncNow(); // no writes from the outgoing renderer
+    await a.restartPhone(); await a.sync.syncNow();
+    assert.equal(a.sync.getSyncProgress().phase, "done");
+    assert.equal(a.phone.recoveryArchives.at(-1).playlists[0].name, "Only in A");
+    assert.equal(a.phone.recoveryArchives.at(-1).pendingEvents.length, 1);
+    assert.equal(b.repositories.songs.get("a").playCount, 2);
+    assert.equal(b.repositories.playlists.get()[0].name, "P");
+    assert.equal(b.scrobbled.length, 0);
+    assert.deepEqual(a.requests, []);
+  } finally { await a.close(); await b.close(); }
+});
+
+test("native deletion failure leaves a durable file tombstone for retry", async () => {
+  const f = await syncFixture();
+  try {
+    const old = f.repositories.songs.get("a").filePath, next = old.replace(/\.mp3$/, ".flac");
+    fs.writeFileSync(next, "test");
+    f.repositories.songs.patch("a", {filePath: next});
+    f.hooks.beforeDelete = () => false;
+    await f.sync.syncNow();
+    assert.equal(f.sync.getSyncProgress().phase, "error");
+    await f.restartPhone();
+    assert.deepEqual(plain(f.phone.files.a.retired), ["library/a.mp3"]);
+    assert.equal(f.phone.files.a.audioExt, "flac");
+    f.hooks.beforeDelete = () => true;
+    await f.sync.syncNow();
+    assert.equal(f.sync.getSyncProgress().phase, "done");
+    assert.equal(f.phone.files.a.retired, undefined);
+  } finally { await f.close(); }
+});
+
+test("large playlist batches replay immutable bytes and converge without discarding unsent edits", async () => {
+  const f = await syncFixture();
+  try {
+    const art = "data:image/jpeg;base64,/9j/" + "A".repeat(24000);
+    const playlists = Array.from({length: 355}, (_, i) => ({id: 'large-' + i, name: 'Synthetic ' + i, songIds:["a"], createdAt: 1, coverArtwork: art}));
+    f.phone.savePlaylists(playlists);
+    f.hooks.afterChanges = once(() => {throw Error("receipt lost");});
+    await f.sync.syncNow();
+    assert.ok(f.phone.pendingSync);
+    assert.equal(f.phone.pendingSync.continuation, true);
+    await f.restartPhone(); f.hooks.afterChanges = undefined;
+    await f.sync.syncNow();
+    assert.equal(f.sync.getSyncProgress().phase, "done");
+    assert.deepEqual(f.requests.map(r => r.body.sequence), [1, 1, 2]);
+    for (const {body} of f.requests) assert.ok(Buffer.byteLength(JSON.stringify(body)) < 8*1024*1024);
+    assert.deepEqual(f.requests[0].body, f.requests[1].body);
+    assert.deepEqual(f.repositories.playlists.get().map(p => p.id).sort(), playlists.map(p => p.id).sort());
+  } finally { await f.close(); }
+});
+
+test("bulk copy persists one small checkpoint per synthetic track and resumes without another copy", async () => {
+  const f = await syncFixture();
+  try {
+    const first = f.repositories.songs.get("a");
+    f.repositories.songs.list = () => [first, ...Array.from({length:128}, (_, i) => ({...first, id:"copy-" + i}))];
+    let downloads = 0, checkpoints = 0, totalRowBytes = 0, fullIndexWrites = 0;
+    f.hooks.beforeDownload = () => { downloads++; };
+    f.hooks.beforeFileSave = (_id, row) => { checkpoints++; totalRowBytes += Buffer.byteLength(JSON.stringify(row)); };
+    f.hooks.beforeSave = row => { if (row.files) fullIndexWrites++; };
+    await f.sync.syncNow();
+    assert.equal(f.sync.getSyncProgress().phase, "done");
+    assert.equal(checkpoints, 128);
+    assert.equal(fullIndexWrites, 0);
+    assert.ok(totalRowBytes < 128 * 128);
+    await f.restartPhone(); await f.sync.syncNow();
+    assert.equal(f.sync.getSyncProgress().phase, "done");
+    assert.equal(downloads, 128);
+  } finally { await f.close(); }
+});
+
+
+test("merged song aliases retain offline counts, playlist edits and event completion through replay", async () => {
+  const f = await syncFixture();
+  try {
+    f.insertSong({id:"b",playCount:4});
+    await f.sync.syncNow();
+    const active = play("active");
+    f.phone.recordPlayEvent(active);
+    await f.sync.syncNow();
+    f.phone.patchSong("a",{playCount:9,liked:true});
+    f.phone.savePlaylists([{id:"p",name:"P",songIds:[],createdAt:1}, {id:"new",name:"Saved old ID",songIds:["a"],createdAt:2}]);
+    f.phone.recordPlayEvent({...active,outcome:"ended",endedAt:active.updatedAt});
+    await f.phone.flushWrites();
+    f.mergeSongs("b","a");
+    await f.restartServer();
+    f.hooks.afterChanges = once(() => {
+      // A late edit during the first POST must rebase onto the survivor.
+      f.phone.patchSong("a",{playCount:10,title:"Edited while syncing"});
+      throw Error("Lost receipt");
+    });
+    await f.sync.syncNow();
+    assert.equal(f.sync.getSyncProgress().phase,"error");
+    const body = plain(f.requests.at(-1).body);
+    await f.phone.flushWrites(); await f.restartPhone();
+    f.hooks.afterChanges = undefined;
+    await f.sync.syncNow();
+    assert.equal(f.sync.getSyncProgress().phase,"done");
+    assert.deepEqual(f.requests.at(-2).body,body, "receipt retries remain byte stable");
+    assert.equal(f.repositories.songs.get("b").playCount,14);
+    assert.equal(f.repositories.songs.get("b").liked,true);
+    assert.equal(f.repositories.songs.get("b").title,"Edited while syncing");
+    const lists = Object.fromEntries(f.repositories.playlists.get().map(p=>[p.id,p.songIds]));
+    assert.deepEqual(lists.p,[]);
+    assert.deepEqual(lists.new,["b"]);
+    assert.equal(f.readEvents()[0].songId,"b");
+    assert.equal(f.readEvents()[0].outcome,"ended");
+    assert.equal(f.scrobbled.length,1);
+    assert.equal(f.phone.pendingEvents.length,0);
+  } finally {await f.close();}
+});
+
+test("a deleted song without an alias refuses a batch without acknowledging or losing its phone edits", async () => {
+  const f = await syncFixture();
+  try {
+    f.phone.patchSong("a",{playCount:9,liked:true});
+    f.phone.recordPlayEvent(play("ended"));
+    await f.phone.flushWrites();
+    f.deleteSong("a");
+    f.repositories.playlists.save([]);
+    await f.sync.syncNow();
+    assert.equal(f.sync.getSyncProgress().phase,"error");
+    assert.match(f.sync.getSyncProgress().message,/pending changes is no longer/);
+    await f.restartPhone();
+    assert.equal(f.phone.pendingSync.songs.a.playCountDelta,7);
+    assert.equal(f.phone.pendingEvents.length,1);
+    assert.equal(f.phone.songs()[0].liked,true);
+    f.insertSong({id:"a"});
+    await f.sync.syncNow();
+    assert.equal(f.sync.getSyncProgress().phase,"done");
+    assert.equal(f.repositories.songs.get("a").playCount,9);
+    assert.equal(f.scrobbled.length,1);
+  } finally {await f.close();}
+});
+
+
+test("a replaced desktop database cannot inherit an old state-file pairing", async () => {
+  const f = await syncFixture();
+  try {
+    const priorId = f.phone.owner.libraryId;
+    f.phone.patchSong("a",{playCount:8});
+    await f.phone.flushWrites();
+    f.replaceLibraryId(); // same address, files and token database on disk, but a different library identity
+    await f.restartServer();
+    assert.equal(f.server.devices.length,0);
+    await f.sync.syncNow();
+    assert.equal(f.sync.getSyncProgress().phase,"error");
+    assert.equal(f.phone.songs()[0].playCount,8);
+    assert.equal(f.requests.length,0);
+    assert.equal(f.repositories.songs.get("a").playCount,2);
+    await f.sync.forgetMac();
+    await assert.rejects(f.sync.pairWithMac(f.url,f.server.newPairingCode().code),/different desktop library/i);
+    assert.equal(f.phone.owner.libraryId,priorId);
   } finally {await f.close();}
 });

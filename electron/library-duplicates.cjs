@@ -79,6 +79,30 @@ function unionFind() {
   return { find, union: (a, b) => { const ra = find(a); const rb = find(b); if (ra !== rb) parent.set(ra < rb ? rb : ra, ra < rb ? ra : rb); } };
 }
 
+function addMatch(member, index, confidence) {
+  const ranges = member.ranges;
+  if (ranges.length && ranges[ranges.length - 1] === index - 1) ranges[ranges.length - 1] = index;
+  else ranges.push(index, index);
+  member.degree++;
+  if (confidence === "metadata" || member.confidence === "same-audio") member.confidence = confidence;
+}
+
+// A dense metadata-only bucket can be classified once if every pair passes the duration and track-number rules.
+function metadataClique(bucket, vectors) {
+  if (bucket[0].length <= 0 || bucket.at(-1).length - bucket[0].length > MAX_DURATION_GAP) return false;
+  const albumTrack = new Map();
+  let profiled = false;
+  for (const member of bucket) {
+    if (vectors.has(member.id)) { if (profiled) return false; profiled = true; }
+    const { folder, album, track } = member.copy;
+    if (!track) continue;
+    const key = JSON.stringify([folder, album]);
+    if (albumTrack.has(key) && albumTrack.get(key) !== track) return false;
+    albumTrack.set(key, track);
+  }
+  return true;
+}
+
 /**
  * Duplicate groups, organised into sets that are decided together: every group whose copies are linked
  * (two copies of one album, a single and its album) shares one ranking of copies, so a whole copy is kept.
@@ -86,31 +110,52 @@ function unionFind() {
  */
 function findDuplicates(songs, { vectors = new Map(), fileSizes = new Map() } = {}) {
   const tracks = songs.filter((song) => song?.id && song.filePath && song.fileExists !== false)
-    .map((song) => ({ ...song, copy: copyOf(song), recording: recordingKey(song) }));
+    .map((song) => ({ ...song, copy: copyOf(song), recording: recordingKey(song),
+      length: Math.max(0, Number(song.duration) || 0), degree: 0, confidence: "same-audio", ranges: [] }));
   const copySizes = new Map();
   for (const track of tracks) copySizes.set(track.copy.key, (copySizes.get(track.copy.key) || 0) + 1);
 
   const buckets = new Map();
   for (const track of tracks) if (track.recording) (buckets.get(track.recording) || buckets.set(track.recording, []).get(track.recording)).push(track);
-  const songsUnion = unionFind(); const pairs = new Map();
-  const nativeScores = tryBatchPairDots([...buckets.values()], vectors);
-  let pairIndex = 0;
+  const songsUnion = unionFind();
+  for (const bucket of buckets.values()) bucket.sort((a, b) => a.length - b.length);
+  const nativeScores = vectors.size ? tryBatchPairDots([...buckets.values()], vectors) : null;
+  let pairOffset = 0;
   for (const bucket of buckets.values()) {
-    for (let i = 0; i < bucket.length; i++) for (let j = i + 1; j < bucket.length; j++) {
-      const nativeScore = nativeScores ? nativeScores[pairIndex] : undefined;
-      pairIndex += 1;
-      const match = sameRecording(bucket[i], bucket[j], vectors, nativeScore);
-      if (!match) continue;
-      songsUnion.union(bucket[i].id, bucket[j].id);
-      pairs.set(`${bucket[i].id}|${bucket[j].id}`, match);
+    const size = bucket.length;
+    if (size < 2) continue;
+    if (metadataClique(bucket, vectors)) {
+      for (const member of bucket) {
+        member.degree = size - 1;
+        member.confidence = "metadata";
+        songsUnion.union(bucket[0].id, member.id);
+      }
+    } else {
+      for (let i = 0; i < size; i++) {
+        const a = bucket[i];
+        a.index = i;
+        if (!a.length && !vectors.has(a.id)) continue;
+        const base = pairOffset + i * (2 * size - i - 1) / 2;
+        for (let j = i + 1; j < size; j++) {
+          const b = bucket[j];
+          if (a.length && b.length - a.length > MAX_DURATION_GAP) break;
+          const match = sameRecording(a, b, vectors, nativeScores?.[base + j - i - 1]);
+          if (!match) continue;
+          songsUnion.union(a.id, b.id);
+          addMatch(a, j, match.confidence);
+          addMatch(b, i, match.confidence);
+        }
+      }
     }
+    pairOffset += size * (size - 1) / 2;
   }
+
   const byId = new Map(tracks.map((track) => [track.id, track]));
   const groups = new Map();
-  for (const key of pairs.keys()) for (const id of key.split("|")) {
-    const root = songsUnion.find(id);
-    if (!groups.has(root)) groups.set(root, new Set());
-    groups.get(root).add(id);
+  for (const member of tracks) if (member.degree) {
+    const root = songsUnion.find(member.id);
+    if (!groups.has(root)) groups.set(root, []);
+    groups.get(root).push(member.id);
   }
 
   // Copies of one album, or a single and the album that contains it, are decided together.
@@ -128,7 +173,7 @@ function findDuplicates(songs, { vectors = new Map(), fileSizes = new Map() } = 
   }
   // Completeness first, so an album is never split; then the original file name, quality, and listening.
   const rank = (a, b) => b.trackCount - a.trackCount || Number(a.duplicateName) - Number(b.duplicateName)
-    || (b.rated ? b.rate / b.rated : 0) - (a.rated ? a.rate / a.rated : 0) || b.plays - a.plays || a.added - b.added || (a.key < b.key ? -1 : 1);
+    || (b.rated ? b.rate / b.rated : 0) - (a.rated ? a.rate / a.rated : 0) || b.plays - a.plays || a.added - b.added || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
 
   const sets = new Map();
   for (const ids of groups.values()) {
@@ -137,14 +182,12 @@ function findDuplicates(songs, { vectors = new Map(), fileSizes = new Map() } = 
     const set = sets.get(setKey) || { copies: new Set(), groups: [] };
     for (const member of members) set.copies.add(member.copy.key);
     const ordered = members.sort((a, b) => rank(copyStats.get(a.copy.key), copyStats.get(b.copy.key)) || bitrate(b) - bitrate(a) || (a.id < b.id ? -1 : 1));
-    const confidences = [];
-    for (let i = 0; i < ordered.length; i++) for (let j = i + 1; j < ordered.length; j++) {
-      const match = pairs.get(`${ordered[i].id}|${ordered[j].id}`) || pairs.get(`${ordered[j].id}|${ordered[i].id}`);
-      if (match) confidences.push(match.confidence);
-    }
+    const complete = ordered.every((track) => track.degree === ordered.length - 1);
     set.groups.push({ id: ordered.map((track) => track.id).sort().join("+"), keepId: ordered[0].id,
-      songs: ordered.map((track) => ({ id: track.id, copyKey: track.copy.key, track: track.copy.track })),
-      confidence: confidences.includes("metadata") ? "metadata" : confidences.includes("similar-audio") ? "similar-audio" : "same-audio" });
+      songs: ordered.map((track) => ({ id: track.id, copyKey: track.copy.key, track: track.copy.track,
+        ...(!complete ? { matchIndex: track.index, matchRanges: track.ranges } : {}) })),
+      confidence: ordered.some((track) => track.confidence === "metadata") ? "metadata" :
+        ordered.some((track) => track.confidence === "similar-audio") ? "similar-audio" : "same-audio" });
     sets.set(setKey, set);
   }
   return [...sets.values()].map((set) => {
@@ -157,17 +200,34 @@ function findDuplicates(songs, { vectors = new Map(), fileSizes = new Map() } = 
   }).sort((a, b) => b.groups.length - a.groups.length || (a.id < b.id ? -1 : 1));
 }
 
+function matchesMember(keep, other) {
+  if (!keep.matchRanges) return true;
+  const ranges = keep.matchRanges;
+  let low = 0, high = ranges.length / 2;
+  while (low < high) {
+    const mid = Math.floor((low + high) / 2);
+    if (other.matchIndex < ranges[mid * 2]) high = mid;
+    else if (other.matchIndex > ranges[mid * 2 + 1]) low = mid + 1;
+    else return true;
+  }
+  return false;
+}
+
 /** The merges a reviewed plan asks for, checked against a fresh scan: only songs in the same group can be merged. */
 function validateMerges(requested, sets) {
   if (!Array.isArray(requested) || !requested.length || requested.length > 5000) throw new TypeError("Choose duplicates to merge");
   const groupOf = new Map();
-  for (const set of sets) for (const group of set.groups) for (const song of group.songs) groupOf.set(song.id, group.id);
+  for (const set of sets) for (const group of set.groups) for (const song of group.songs) groupOf.set(song.id, { group, song });
   const seen = new Set();
   return requested.map((item) => {
     const keepId = item?.keepId; const removeIds = Array.isArray(item?.removeIds) ? [...new Set(item.removeIds)] : [];
     if (typeof keepId !== "string" || !removeIds.length || removeIds.some((id) => typeof id !== "string")) throw new TypeError("Invalid merge");
+    const keep = groupOf.get(keepId);
+    if (!keep) throw new Error("These songs are no longer duplicates. Scan again.");
     for (const id of [keepId, ...removeIds]) {
-      if (!groupOf.has(id) || groupOf.get(id) !== groupOf.get(keepId)) throw new Error("These songs are no longer duplicates. Scan again.");
+      const other = groupOf.get(id);
+      if (!other || other.group !== keep.group || (id !== keepId && !matchesMember(keep.song, other.song)))
+        throw new Error("These songs are no longer duplicates. Scan again.");
       if (seen.has(id)) throw new TypeError("A song appears in more than one merge");
       seen.add(id);
     }
@@ -175,4 +235,17 @@ function validateMerges(requested, sets) {
   });
 }
 
-module.exports = { recordingKey, copyOf, findDuplicates, validateMerges };
+function directRecordingMatch(a, b, vectors) {
+  const key = recordingKey(a);
+  return key && key === recordingKey(b) ? sameRecording({ ...a, copy: copyOf(a) }, { ...b, copy: copyOf(b) }, vectors) : null;
+}
+
+function reviewKey(song) {
+  return JSON.stringify([song.filePath, song.title, song.artist, song.album, song.duration]);
+}
+
+function fileStamp(stat) {
+  return stat.isFile() ? [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join(":") : null;
+}
+
+module.exports = { recordingKey, copyOf, findDuplicates, validateMerges, directRecordingMatch, fileStamp, reviewKey };

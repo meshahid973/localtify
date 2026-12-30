@@ -17,7 +17,7 @@ const METADATA_TTL = 30 * 86400000;
 
 function validMetadataSnapshot(value) {
   if (!value || value.ok !== true || value.source !== "music-metadata" || value.error) return false;
-  const strings = ["filePath","title","artist","album","genre","year","embeddedCoverPath","durationSource","coverSource","source","error"];
+  const strings = ["filePath","title","artist","album","albumArtist","genre","year","embeddedCoverPath","durationSource","coverSource","source","error"];
   if (!strings.every(key => typeof value[key] === "string" && value[key].length <= 8192)) return false;
   if (!["duration","durationMs","track","disc"].every(key => Number.isFinite(value[key]) && value[key] >= 0)) return false;
   if (typeof value.hasEmbeddedCover !== "boolean") return false;
@@ -233,6 +233,7 @@ async function readLocalAudioMetadataUncached(filePath, options = {}) {
     title: fallback.title,
     artist: fallback.artist,
     album: fallback.album,
+    albumArtist: "",
     genre: "",
     duration: 0,
     durationMs: 0,
@@ -271,6 +272,7 @@ async function readLocalAudioMetadataUncached(filePath, options = {}) {
         output.artist
       );
       output.album = cleanText(common.album, output.album);
+      output.albumArtist = cleanText(common.albumartist, "");
       output.genre = [...new Map(
         (Array.isArray(common.genre) ? common.genre : [common.genre])
           .map((value) => cleanText(value, ""))
@@ -370,7 +372,7 @@ async function readLocalAudioMetadata(filePath, options = {}) {
 function guardMetadataRepairPatch(original, current, patch) {
   if (!current || current.id !== original.id || current.filePath !== original.filePath) return {};
   const guarded = {};
-  const groups = [["title"], ["artist"], ["album"], ["genre"], ["duration", "durationMs"], ["coverPath", "coverSource", "coverUpdatedAt"]];
+  const groups = [["title"], ["artist"], ["album"], ["genre"], ["albumArtist"], ["track"], ["disc"], ["year"], ["duration", "durationMs"], ["coverPath", "coverSource", "coverUpdatedAt"]];
   for (const fields of groups) {
     if (fields.some(field => current[field] !== original[field])) continue;
     if (!fields.some(field => Object.hasOwn(patch, field) && patch[field] !== current[field])) continue;

@@ -6,7 +6,7 @@ export type DuplicateGroup = {
   id: string;
   /** The copy the scan recommends keeping for this track. */
   keepId: string;
-  songs: Array<{ id: string; copyKey: string; track: number | null }>;
+  songs: Array<{ id: string; copyKey: string; track: number | null; matchIndex?: number; matchRanges?: number[] }>;
   confidence: "same-audio" | "similar-audio" | "metadata";
 };
 /** Groups decided together: keeping one copy for every track avoids ending up with halves of two albums. */

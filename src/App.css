@@ -1,15 +1,3 @@
-.modalWrap{
-  position: fixed !important;
-  inset: 34px 0 88px var(--workspace-sidebar-current, 236px) !important;
-  z-index: 80 !important;
-  display: grid !important;
-  place-items: center !important;
-  padding: 18px !important;
-  overflow: auto !important;
-  background: var(--lt-overlay-scrim) !important;
-  backdrop-filter: blur(14px) saturate(118%) !important;
-}
-
 .modalHead{
   display: flex !important;
   align-items: flex-start !important;
@@ -1087,7 +1075,7 @@ html{
 
 .app .secretLayer i,
 .app .secretLayer b,
-.app .secretLayer:not(.stars) span:not(.secretRibbon) {
+.app .secretLayer span:not(.secretRibbon) {
   display: none !important;
   opacity: 0 !important;
   visibility: hidden !important;
@@ -1151,37 +1139,6 @@ html{
 
 .app .secretRibbon:empty{
   display: none !important;
-}
-
-.app .secretLayer.disco::before{
-  display: block !important;
-  opacity: .74 !important;
-  background:
-    linear-gradient(103deg, transparent 0 12%, rgba(var(--lt-accent-rgb), .34) 15%, transparent 24% 100%),
-    linear-gradient(76deg, transparent 0 46%, rgba(255, 255, 255, .13) 52%, transparent 60% 100%),
-    linear-gradient(256deg, transparent 0 15%, rgba(var(--accent-2-rgb), .24) 19%, transparent 28% 100%) !important;
-  filter: blur(5px) !important;
-  transform-origin: center top !important;
-  animation: localtifyStageSweepNoOrbs 1.45s ease-in-out infinite alternate !important;
-}
-
-.app .secretLayer.disco::after{
-  display: block !important;
-  opacity: .14 !important;
-  background:
-    repeating-linear-gradient(90deg, transparent 0 86px, rgba(255,255,255,.24) 88px 90px, transparent 92px 154px),
-    repeating-linear-gradient(0deg, transparent 0 58px, rgba(var(--lt-accent-rgb), .18) 59px 61px, transparent 62px 122px) !important;
-  animation: localtifyStageGridNoOrbs 3s linear infinite !important;
-}
-
-@keyframes localtifyStageSweepNoOrbs{
-  0%{ transform: translate3d(-2.6%, 0, 0) skewX(-8deg); }
-  100%{ transform: translate3d(2.6%, 0, 0) skewX(8deg); }
-}
-
-@keyframes localtifyStageGridNoOrbs{
-  from{ background-position: 0 0, 0 0; }
-  to{ background-position: 154px 0, 0 122px; }
 }
 
 .app .secretLayer.fast::before{
@@ -1286,7 +1243,6 @@ html{
 
 .songCard,
 .songRow,
-.coverCard,
 .panel,
 .sectionCard,
 .circleButton,
@@ -1297,7 +1253,6 @@ button {
 
 .app .songCard:hover,
 .app .songRow:hover,
-.app .coverCard:hover,
 .app .sectionCard:hover {
   transition-duration: 180ms;
   transition-timing-function: cubic-bezier(.2,.9,.2,1);
@@ -1542,11 +1497,6 @@ body.localtifyIdle .app:not(.songDragActive) .secretLayer{
 }
 
 
-.sidebarNav {
-  overflow: hidden !important;
-  contain: layout paint style;
-}
-
 .app.playerScrubbing .ambientSurface,
 .app.playerScrubbing .ambientSurface::before,
 .app.playerScrubbing .ambientSurface::after,
@@ -1558,10 +1508,8 @@ body.localtifyIdle .app:not(.songDragActive) .secretLayer{
 }
 
 .app.isScrolling .songCard,
-.app.isScrolling .coverCard,
 .app.isScrolling .panel,
-.app.playerScrubbing .playerBar,
-.app.playerScrubbing .progressInput {
+.app.playerScrubbing .playerBar {
   transition-duration: 0s !important;
 }
 
@@ -1596,7 +1544,6 @@ body::after,
 }
 
 .songCard,
-.coverCard,
 .playlistCard,
 .playlistSongRow,
 .panel {
@@ -1615,12 +1562,6 @@ body::after,
   transform: translate3d(0,0,0);
 }
 
-
-.app .sidebarNav button{
-  transform: translate3d(0,0,0) !important;
-
-  transition: background-color 170ms ease, border-color 170ms ease, color 170ms ease, box-shadow 170ms ease, opacity 170ms ease !important;
-}
 
 .coverAura{
   position: relative;
@@ -1648,13 +1589,14 @@ body::after,
     radial-gradient(circle at 50% 45%, rgba(var(--lt-accent-rgb), 0.18), transparent 62%);
   opacity: 1;
   transform: scale(1.01);
-  transition: opacity 220ms ease, transform 280ms ease;
+  transition: none;
   pointer-events: none;
 }
 
 .coverAura.hasCover.coverReady .coverPlaceholder{
   opacity: 0;
   transform: scale(0.985);
+  transition: opacity 220ms ease, transform 280ms ease;
 }
 
 .coverAura.noCover .coverPlaceholder{
@@ -1729,7 +1671,6 @@ body.localtifyBackgroundMode .ambientSurface,
   opacity: var(--background-visual-opacity, 0.35);
 }
 
-.settingsSection,
 .songListPanel {
   content-visibility: auto;
   contain-intrinsic-size: 320px;
@@ -1917,7 +1858,7 @@ body.localtifyBackgroundMode .ambientSurface,
 }
 
 
-.app .secretLayer:not(.stars):not(.yukari){
+.app .secretLayer:not(.yukari){
   display: none !important;
 }
 
@@ -2203,8 +2144,8 @@ body.isResizingPlayer .app *{
 
 .app .modalWrap::before{
   content: "" !important;
-  position: fixed !important;
-  inset: var(--localtify-titlebar-height, 48px) 0 0 0 !important;
+  position: absolute !important;
+  inset: 0 !important;
   z-index: -1 !important;
   pointer-events: none !important;
   background:

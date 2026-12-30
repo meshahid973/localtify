@@ -39,11 +39,11 @@ export function isUsefulAlbumName(value: unknown) {
 }
 
 export function getAlbumArtist(song: Song) {
-  return normalizeAlbumValue((song as any).albumArtist || song.artist || "unknown artist") || "unknown artist";
+  return normalizeAlbumValue(song.albumArtist || song.artist || "unknown artist") || "unknown artist";
 }
 
 export function getAlbumYear(song: Song) {
-  const raw = String((song as any).year || (song as any).date || "").trim();
+  const raw = String(song.year || (song as any).date || "").trim();
   const match = raw.match(/(?:19|20)\d{2}/);
   return match?.[0] ?? null;
 }
@@ -152,8 +152,9 @@ export function resizeAlbumCoverFile(file: File, size = 640): Promise<string> {
 }
 
 function songAlbumDirectory(song: Song) {
-  const file = String(song.filePath || "").replace(/\\/g, "/").toLowerCase();
-  return file.includes("/") ? file.slice(0, file.lastIndexOf("/")) : "";
+  const file = normalizeFolderAlbumPathKey(song.filePath);
+  const directory = file.slice(0, Math.max(0, file.lastIndexOf("/")));
+  return directory.replace(/\/(?:cd|disc|disk)[ ._-]*0*[1-9]\d{0,2}$/i, "");
 }
 
 function albumDirectoryId(directory: string) {
@@ -162,9 +163,14 @@ function albumDirectoryId(directory: string) {
   return (hash >>> 0).toString(36);
 }
 
+function albumDiscNumber(song: Song) {
+  if (typeof song.disc === "number" && Number.isInteger(song.disc) && song.disc > 0) return song.disc;
+  const label = /(?:^|[\\/])(?:cd|disc|disk)[ ._-]*0*([1-9]\d{0,2})(?:[\\/][^\\/]*$|[ ._-]+[^\\/]*$)/i.exec(song.filePath || "");
+  return label ? Number(label[1]) : 1;
+}
+
 function albumTrackNumber(song: Song) {
-  const tagged = Number((song as { track?: number | string; trackNumber?: number | string }).trackNumber
-    ?? (song as { track?: number | string }).track);
+  const tagged = Number(song.track ?? (song as { trackNumber?: number | string }).trackNumber);
   if (Number.isInteger(tagged) && tagged > 0 && tagged <= 999) return tagged;
   const filename = String(song.filePath || "").replace(/\\/g, "/").split("/").pop() || "";
   const prefix = /^(?:disc[\s._-]*\d+[\s._-]*)?0*(\d{1,3})[\s._-]+/i.exec(filename);
@@ -176,7 +182,7 @@ export function buildLocalAlbumEntries(inputSongs: Song[]): LocalAlbumEntry[] {
   const folderArtists = new Map<string, Set<string>>();
 
   for (const song of inputSongs) {
-    if (!isPlayableSong(song) || !isUsefulAlbumName(song.album) || normalizeAlbumValue((song as any).albumArtist)) continue;
+    if (!isPlayableSong(song) || !isUsefulAlbumName(song.album) || normalizeAlbumValue(song.albumArtist)) continue;
     const directory = songAlbumDirectory(song);
     if (!directory) continue;
     const group = albumKeyPart(song.album) + "\0" + directory;
@@ -191,9 +197,10 @@ export function buildLocalAlbumEntries(inputSongs: Song[]): LocalAlbumEntry[] {
     const title = normalizeAlbumValue(song.album);
     const directory = songAlbumDirectory(song);
     const folderKey = albumKeyPart(title) + "\0" + directory;
-    const compilation = !normalizeAlbumValue((song as any).albumArtist) &&
+    const albumCredit = normalizeAlbumValue(song.albumArtist);
+    const compilation = !albumCredit &&
       Boolean(directory && (folderArtists.get(folderKey)?.size || 0) > 1);
-    const albumArtist = compilation ? "Various Artists" : getAlbumArtist(song);
+    const albumArtist = albumCredit || (compilation ? "Various Artists" : getAlbumArtist(song));
     const key = compilation
       ? albumKeyPart(title) + "__various_" + albumDirectoryId(directory)
       : albumKeyPart(title) + "__" + albumKeyPart(albumArtist);
@@ -230,8 +237,8 @@ export function buildLocalAlbumEntries(inputSongs: Song[]): LocalAlbumEntry[] {
   return [...groups.values()].map((album) => ({
     ...album,
     coverSong: pickAlbumCoverSong(album.songs),
-    songs: album.songs.map(song => ({song, track: albumTrackNumber(song), added: getSongAddedTime(song)}))
-      .sort((a,b) => (a.track || Infinity) - (b.track || Infinity) || a.added - b.added)
+    songs: album.songs.map(song => ({song, disc: albumDiscNumber(song), track: albumTrackNumber(song), added: getSongAddedTime(song)}))
+      .sort((a,b) => a.disc - b.disc || (a.track || Infinity) - (b.track || Infinity) || a.added - b.added)
       .map(entry => entry.song)
   })).sort((a, b) => b.latestAdded - a.latestAdded || a.title.localeCompare(b.title));
 }

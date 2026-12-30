@@ -109,7 +109,7 @@ test("crossfade target selection preserves queue and repeat priority", () => {
     playQueue: [], songsById: byId, activePlaylist: null, activePlaylistSongs: [],
     isShuffle: false, repeatPlaylist: false,
     sourceLoopRestart: () => null, currentIndex: () => 0,
-    buildShuffleQueue: (list, avoid) => ({ nextSong: list.find(item => item.id !== avoid) || null })
+    buildShuffleQueue: (list, avoid) => ({ nextSong: list.find(item => item.id !== avoid) || null, queuedSongIds: ["shuffled-tail"] })
   };
   assert.equal(resolveAutoTransitionTarget({ ...defaults, repeatMode: "one" }), null);
   assert.equal(resolveAutoTransitionTarget({ ...defaults, playQueue: ["c"] }).song.id, "c");
@@ -121,4 +121,48 @@ test("crossfade target selection preserves queue and repeat priority", () => {
   assert.equal(resolveAutoTransitionTarget({ ...defaults, isShuffle: true }).kind, "library-shuffle");
   assert.equal(resolveAutoTransitionTarget({ ...defaults, currentSong: songs[2], currentId: "c", currentIndex: () => 2 }), null);
   assert.equal(resolveAutoTransitionTarget({ ...defaults, currentSong: songs[2], currentId: "c", currentIndex: () => 2, repeatMode: "all" }).song.id, "a");
+});
+
+test("previous restores the track next should replay, including an edited queue", () => {
+  const load = name => {
+    const output = ts.transpileModule(fs.readFileSync(path.join(root, "src/features/player/" + name + ".ts"), "utf8"), { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText;
+    const mod = { exports: {} };
+    new Function("module", "exports", "require", output)(mod, mod.exports, () => ({ isPlayableSong: Boolean }));
+    return mod.exports;
+  };
+  const { getPreviousStep, rewindQueue } = load("playbackSource");
+  const { resolveAutoTransitionTarget } = load("resolveAutoTransitionTarget");
+  const ids = ["a", "b", "c"];
+  const songs = ids.map(id => ({id, filePath:id}));
+  const options = {playableSongs:songs, currentSong:songs[0], currentId:"a", repeatMode:"off", playQueue:["b","c"],
+    songsById:new Map(songs.map(s => [s.id,s])), activePlaylist:{id:"p",songIds:ids}, activePlaylistSongs:songs, isShuffle:false,
+    repeatPlaylist:false, sourceLoopRestart:()=>null, currentIndex:()=>0};
+  const firstNext = resolveAutoTransitionTarget(options, "advance");
+  assert.equal(firstNext.song.id,"b");
+  const previous = getPreviousStep(ids, ids.indexOf(firstNext.song.id), false);
+  assert.equal(previous.songId, "a");
+  const queue = rewindQueue(["missing","c"], firstNext.song.id, previous.queueChange);
+  assert.deepEqual(queue, ["b","missing","c"]);
+  assert.equal(resolveAutoTransitionTarget({...options, playQueue:queue}, "advance").song.id, "b");
+  const singleton = {...options, playQueue:[], activePlaylistSongs:[songs[0]], repeatMode:"all"};
+  assert.equal(resolveAutoTransitionTarget(singleton, "advance").song.id, "a");
+  assert.equal(resolveAutoTransitionTarget(singleton), null, "no hidden self-crossfade");
+  assert.equal(resolveAutoTransitionTarget({...singleton, repeatMode:"off"}, "advance"), null);
+  assert.equal(resolveAutoTransitionTarget({...singleton, repeatMode:"off", repeatPlaylist:true}, "advance").song.id,"a");
+  assert.deepEqual(rewindQueue(["b","c"], "a", getPreviousStep(ids, 0, true).queueChange), []);
+});
+
+test("keyboard shortcuts yield to focused controls, handled events and repeats", () => {
+  const m = {exports:{}};
+  const file = fs.readFileSync(path.join(root,"src/features/player/playbackShortcut.ts"),"utf8");
+  new Function("exports",ts.transpileModule(file,{compilerOptions:{module:ts.ModuleKind.CommonJS}}).outputText)(m.exports);
+  const run = (code, tag, extras={}) => m.exports.playbackShortcut({code,target:{closest:selector=>selector.split(", ").includes(tag)}, ...extras});
+  for (const tag of ["button","a[href]","select","input","[role=button]"])
+    assert.equal(run("Space",tag),null);
+  for (const flags of [{defaultPrevented:true},{repeat:true},{isComposing:true},{ctrlKey:true}])
+    assert.equal(run("Space","div",flags),null);
+  assert.equal(run("Space","div"),"toggle");
+  assert.equal(run("ArrowLeft","div",{metaKey:true}),"prev");
+  assert.equal(run("ArrowRight","div",{ctrlKey:true}),"next");
+  assert.equal(run("KeyM","div",{metaKey:true}),null);
 });

@@ -3,21 +3,27 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { randomUUID } from "node:crypto";
 import { createRequire } from "node:module";
 import { runInNewContext } from "node:vm";
 import ts from "typescript";
 
 const require = createRequire(import.meta.url);
 const { createSyncServer } = require("../../electron/sync/server.cjs");
+const duplicates = require("../../electron/db/duplicate-merge.cjs");
 const receipts = require("../../electron/db/phone-sync.cjs");
 const events = require("../../electron/db/play-events.cjs");
 
 export function receiptDatabase(file = ":memory:") {
   const database = new DatabaseSync(file);
-  database.transaction = (apply) => () => {
-    database.exec("BEGIN IMMEDIATE");
-    try { const value = apply(); database.exec("COMMIT"); return value; }
-    catch (error) { database.exec("ROLLBACK"); throw error; }
+  database.transaction = (apply) => {
+    const transaction = (...args) => {
+      database.exec("BEGIN IMMEDIATE");
+      try { const value = apply(...args); database.exec("COMMIT"); return value; }
+      catch (error) { database.exec("ROLLBACK"); throw error; }
+    };
+    transaction.immediate = transaction;
+    return transaction;
   };
   receipts.createPhoneSyncTable(database);
   return database;
@@ -94,7 +100,7 @@ function compile(file, dependencies = {}, globals = {}) {
   const output = ts.transpileModule(fs.readFileSync(file, "utf8"), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 }
   }).outputText;
-  runInNewContext(output, { exports, structuredClone, URL, console, performance, ...globals, require: (name) => {
+  runInNewContext(output, { exports, structuredClone, TextEncoder, URL, console, performance, ...globals, require: (name) => {
     if (!(name in dependencies)) throw new Error(`Unmocked dependency: ${name}`);
     return dependencies[name];
   } });
@@ -107,16 +113,20 @@ export async function syncFixture({ liveOptions } = {}) {
   const file = path.join(dir, "song.mp3");
   fs.writeFileSync(file, "audio");
   let database = receiptDatabase(path.join(dir, "mac.sqlite"));
-  database.exec("PRAGMA foreign_keys=ON; CREATE TABLE songs (id TEXT PRIMARY KEY, data TEXT); CREATE TABLE fixture_playlists (value TEXT);");
+  database.exec("PRAGMA foreign_keys=ON; CREATE TABLE songs (id TEXT PRIMARY KEY, data TEXT, liked INTEGER, playCount INTEGER, lastPlayed TEXT); CREATE TABLE fixture_playlists (value TEXT); CREATE TABLE playlist_songs (playlistId TEXT,songId TEXT); CREATE TABLE lyrics_selections (songId TEXT); CREATE TABLE schema_meta (key TEXT PRIMARY KEY,value TEXT);");
   events.createPlayEventsTable(database);
+  duplicates.createSongRedirectsTable(database);
+  database.prepare("INSERT INTO schema_meta VALUES ('libraryId',?)").run(randomUUID());
   const song = { id: "a", title: "A", artist: "Artist", album: "Album", liked: false, playCount: 2, filePath: file, lastPlayed: null };
-  database.prepare("INSERT INTO songs VALUES (?, ?)").run(song.id, JSON.stringify(song));
+  const insertSong = value => database.prepare("INSERT INTO songs VALUES (?, ?, ?, ?, ?)").run(value.id,JSON.stringify(value), Number(value.liked || false), value.playCount || 0, value.lastPlayed ?? null);
+  insertSong(song);
+  const deserialize = row => row ? {...JSON.parse(row.data), liked: Boolean(row.liked), playCount: row.playCount, lastPlayed: row.lastPlayed} : null;
   database.prepare("INSERT INTO fixture_playlists VALUES (?)").run(JSON.stringify([{ id: "p", name: "P", songIds: ["a"], createdAt: 1 }]));
   const repositories = {
     songs: {
-      list: () => database.prepare("SELECT data FROM songs").all().map((row) => JSON.parse(row.data)),
-      get: (id) => { const row = database.prepare("SELECT data FROM songs WHERE id=?").get(id); return row ? JSON.parse(row.data) : null; },
-      patch: (id, patch) => { const updated = { ...repositories.songs.get(id), ...patch }; database.prepare("UPDATE songs SET data=? WHERE id=?").run(JSON.stringify(updated), id); return updated; }
+      list: () => database.prepare("SELECT * FROM songs").all().map(deserialize),
+      get: (id) => deserialize(database.prepare("SELECT * FROM songs WHERE id=?").get(id)),
+      patch: (id, patch) => { const updated = { ...repositories.songs.get(id), ...patch }; database.prepare("UPDATE songs SET data=?, liked=?, playCount=?, lastPlayed=? WHERE id=?").run(JSON.stringify(updated), Number(updated.liked || false), updated.playCount || 0, updated.lastPlayed ?? null, id); return updated; }
     },
     playlists: {
       get: () => JSON.parse(database.prepare("SELECT value FROM fixture_playlists").get().value),
@@ -125,6 +135,9 @@ export async function syncFixture({ liveOptions } = {}) {
     listening: { record: (event) => events.recordPlayEvent(database, event), counts: () => [] },
     sync: {
       applyBatch: (...args) => receipts.applyPhoneSyncBatch(database, ...args),
+      libraryIdentity: () => database.prepare("SELECT value FROM schema_meta WHERE key='libraryId'").get().value,
+      listSongRedirects: () => duplicates.listSongRedirects(database),
+      resolveSongRedirect: id => duplicates.resolveSongRedirect(database,id),
       likeClock: (id) => receipts.readLikeClock(database, id),
       setLikeClock: (id, at) => receipts.writeLikeClock(database, id, at)
     }
@@ -147,6 +160,12 @@ export async function syncFixture({ liveOptions } = {}) {
   let writes = Promise.resolve();
   const store = {
     readValue: async (key, fallback) => { await writes.catch(() => {}); return structuredClone(persisted.has(key) ? persisted.get(key) : fallback); },
+    writeFileEntry: async (id, row) => {
+      await hooks.beforeFileSave?.(id, row);
+      const files = persisted.get("files") ?? {};
+      if (row == null) delete files[id]; else files[id] = structuredClone(row);
+      persisted.set("files", files);
+    },
     writeValues: (values) => {
       const copy = structuredClone(values);
       const write = writes.catch(() => {}).then(async () => {
@@ -166,7 +185,7 @@ export async function syncFixture({ liveOptions } = {}) {
       return { remove: async () => { if (downloadProgress === listener) downloadProgress = undefined; } };
     },
     downloadFile: async (request) => { await hooks.beforeDownload?.(request, event => downloadProgress?.(event)); return {}; },
-    deleteFile: async (request) => { await hooks.beforeDelete?.(request); return {}; },
+    deleteFile: async (request) => ({deleted: (await hooks.beforeDelete?.(request)) !== false}),
     request: async (request) => {
       await hooks.beforeRequest?.(request);
       const result = await send(request);
@@ -191,6 +210,7 @@ export async function syncFixture({ liveOptions } = {}) {
     const exchange = compile("src/platform/android/syncExchange.ts", { "./syncMerge": merge, "../../features/playlists/playlistMerge": playlistMerge });
     sync = compile("src/platform/android/sync.ts", {
       "./native": { LocaltifyNative: native }, "./library": library, "./syncMerge": merge, "./syncExchange": exchange,
+      "../../shared/storage/recoveryJournal": {hasUnownedRendererJournal: () => false},
       "./macFeatures": { markMacReachable: () => {}, fromMacOrKept: async () => null },
       "../../features/playlists/smartPlaylist": smart,
       "../../app/platform": { computerName: () => "Mac", setPairedComputerPlatform: () => {} }
@@ -203,6 +223,14 @@ export async function syncFixture({ liveOptions } = {}) {
     get phone() { return phone; }, get sync() { return sync; }, get server() { return server; }, get url() { return `http://127.0.0.1:${port}`; },
     repositories, requests, hooks, persisted, scrobbled, computerEvents,
     restartPhone,
+    insertSong: extra => insertSong({...song,...extra}),
+    deleteSong: id => database.prepare("DELETE FROM songs WHERE id=?").run(id),
+    mergeSongs: (keep, remove) => {
+      duplicates.mergeDuplicateSongs(database, [{keepId:keep,removeIds:[remove]}]);
+      repositories.playlists.save(repositories.playlists.get().map(p => ({...p,songIds:[...new Set(p.songIds.map(id=>id===remove?keep:id))]})));
+    },
+    readEvents: () => database.prepare("SELECT * FROM play_events").all(),
+    replaceLibraryId: () => database.prepare("UPDATE schema_meta SET value=? WHERE key='libraryId'").run(randomUUID()),
     async restartServer() {
       await server.stop(); database.close(); database = receiptDatabase(path.join(dir, "mac.sqlite")); await startServer();
     },

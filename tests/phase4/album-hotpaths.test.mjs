@@ -165,3 +165,15 @@ test("album edit preserves missing IDs and ignores stale cover picks", () => {
   assert.match(controller, /if \(request !== albumCoverRequestRef\.current\) return/);
   assert.match(controller, /function deleteEditingManualAlbum\(\)/);
 });
+
+test("multi-disc compilation uses tagged album artist, disc and track independent of names or import order", () => {
+  const track = (id, disc, track, artist, albumArtist) => song(id, { title:"Unnumbered "+id, filePath:"/music/Anthology/CD"+disc+"/Unnumbered "+id+".flac", album:"Anthology", artist, albumArtist, disc, track });
+  const inputs=[track(4,2,2,"Fourth","The Ensemble"),track(2,1,2,"Second","The Ensemble"),track(3,2,1,"Third","The Ensemble"),track(1,1,1,"First","The Ensemble")];
+  const albums=exports.buildLocalAlbumEntries(inputs);
+  assert.equal(albums.length,1);assert.equal(albums[0].albumArtist,"The Ensemble");
+  assert.deepEqual(ids(albums[0].songs),["1","2","3","4"]);
+  const other=track(5,2,1,"Another singer","Different Ensemble");
+  assert.equal(exports.buildLocalAlbumEntries([inputs[1],inputs[2],other]).length,2);
+  const untagged=track(6,2,1,"Separate credit",null);
+  assert.equal(exports.buildLocalAlbumEntries([inputs[1],inputs[2],untagged]).length,2,"unrelated unknown credits are not attributed to a nearby tagged album");
+});

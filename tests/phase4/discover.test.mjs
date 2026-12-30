@@ -609,6 +609,8 @@ test("persistent artwork cache separates entity types and preserves display-only
     assert.equal(validArtworkResult({ coverUrl: "https://evil.test/cover.jpg" }), false);
     assert.equal(validArtworkResult({ coverUrl: artistCover, coverAlternatives: ["file:///private"] }), false);
     assert.equal(validArtworkResult({ coverUrl: artistCover, status: "off" }), false);
+    assert.equal(validArtworkResult({ coverUrl: "" }), false);
+    assert.equal(validArtworkResult({ coverUrl: artistCover, coverAlternatives:[""] }), false);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
@@ -751,6 +753,7 @@ test("recommendation refresh retains verified unchanged artwork but not conflict
   const result={status:"ready",artists:[],tracks:[{title:track.title,artist:track.artist,url:track.url}]};
   const previous={...result,tracks:[track]};
   assert.equal(reuseRecommendationArtwork(result,previous).tracks[0].coverUrl,coverUrl);
+  assert.equal(reuseRecommendationArtwork({...result,tracks:[{...result.tracks[0],coverUrl:""}]},previous).tracks[0].coverUrl,coverUrl);
   assert.equal(reuseRecommendationArtwork({...result,tracks:[{...result.tracks[0],durationMs:220000}]},previous).tracks[0].coverUrl,undefined);
 });
 
@@ -849,4 +852,78 @@ test("recording matcher never drops featured credits",()=>{
   const candidate={id:"ytmusic:abcdefghijk",title:"Song",artist:"Artist",durationMs:123000,artistCredits:source.artistCredits};
   assert.equal(evaluateRecording(source,[candidate]).status,"unresolved");
   assert.equal(evaluateRecording(source,[{...candidate,artist:"Artist, Guest",artistCredits:[...candidate.artistCredits,{name:"Guest"}]}]).status,"matched");
+});
+
+test("cached shelves coalesce reads and refilter against the current library revision and preferences", async () => {
+  let library = [{ title:"Seed Song", artist:"Seed", playCount:3 }], revision=1, reads=0, calls=0;
+  let continueTracks, started;
+  const waiting = new Promise(resolve => { started = resolve; });
+  const release = new Promise(resolve => { continueTracks = resolve; });
+  const settings = { discoverEnabled:true, lastfmApiKey:KEY, notForMeArtists:[] };
+  const handlers = new Map();
+  const app = registerDiscoverIpc({handle:(name,fn)=>handlers.set(name,fn)},{
+    getSettings:()=>settings, getSongsRevision:()=>revision, getSongs:()=>{ reads++; return library; },
+    fetch:async url=>{
+      calls++;
+      if(new URL(url).searchParams.get("method")==="artist.getsimilar")return Response.json({similarartists:{artist:[]}});
+      started();await release;
+      return Response.json({toptracks:{track:[{name:"New purchase"},{name:"Unowned"}]}});
+    }
+  });
+  try {
+    const get = ()=>handlers.get("discover:get")({}, {});
+    const pending = [get(),get()];
+    await waiting;
+    assert.equal(reads,1);
+    library = [...library,{title:"New purchase",artist:"Seed"}];revision++;continueTracks();
+    for(const result of await Promise.all(pending))assert.deepEqual(result.tracks.map(t=>t.title),["Unowned"]);
+    assert.equal(reads,2,"two waiting consumers shared one refreshed ownership index");
+    settings.notForMeArtists=["Seed"];
+    assert.deepEqual((await get()).tracks,[]);
+    settings.notForMeArtists=[];
+    assert.deepEqual((await get()).tracks.map(t=>t.title),["Unowned"]);
+    assert.equal(reads,2);assert.equal(calls,2);
+  } finally { continueTracks();app.close(); }
+});
+
+test("ownership keeps substantive title suffixes and respects known recording IDs", () => {
+  const mb="11234567-1234-1234-1234-123456789abc", other="21234567-1234-1234-1234-123456789abc";
+  const result={status:"ready",artists:[],tracks:[
+    {artist:"Example",title:"Prelude (Part I) [Official Audio]"},
+    {artist:"Example",title:"Prelude (Part II)"},
+    {artist:"Example",title:"Prelude (Live)"},
+    {artist:"Example",title:"Alternate spelling",recordingId:mb},
+    {artist:"Example",title:"Single",recordingId:other}
+  ]};
+  const songs=[{artist:"Example",title:"Prelude (Part I)"},{artist:"Example",title:"Single",sourceTrackId:"mb"+mb.replaceAll("-","")}];
+  assert.deepEqual(withoutOwned(result,{songs}).tracks.map(t=>t.title),["Prelude (Part II)","Prelude (Live)","Single"]);
+});
+
+test("mixed successful, offline and bad-key lookups do not become a successful empty Discover result", async () => {
+  const client=fakeClient({similarArtists:async name=>{
+    if(name==="Loved Band")throw Error("offline");
+    if(name==="Second Act")throw Object.assign(Error("Invalid key"),{code:"bad-key"});
+    return [];
+  },topTracks:async()=>[]});
+  await assert.rejects(discover({songs,client,now:NOW}),{code:"bad-key"});
+});
+
+test("Last.fm shares Retry-After across artwork and foreground clients for one key without blocking cached hits", async()=>{
+  const cooldowns=new Map();let clock=1000,calls=0;
+  const fetch=async()=>{
+    calls++;
+    if(calls===2)return new Response("busy",{status:429,headers:{"Retry-After":"3600"}});
+    return Response.json({similarartists:{artist:[{name:"Public Artist"}]}});
+  };
+  const options={apiKey:KEY,fetch,now:()=>clock,wait:async()=>{},cooldowns};
+  const client=createLastfmClient(options), art=createLastfmClient({...options,artwork:true});
+  assert.equal((await client.similarArtists("cached"))[0].name,"Public Artist");
+  await assert.rejects(art.trackInfo("a","b"),{code:"rate-limited"});
+  await assert.rejects(createLastfmClient(options).similarArtists("other"),{code:"rate-limited"});
+  assert.equal((await client.similarArtists("cached"))[0].name,"Public Artist");
+  assert.equal(calls,2);
+  const independent=createLastfmClient({...options,apiKey:"ffffffffffffffffffffffffffffffff"});
+  await independent.similarArtists("other");clock+=3599999;
+  await assert.rejects(client.similarArtists("other"),{code:"rate-limited"});
+  assert.equal(calls,3);clock++;await client.similarArtists("other");assert.equal(calls,4);
 });

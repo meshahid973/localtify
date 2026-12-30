@@ -31,7 +31,8 @@ function registerTaggingIpc(router, deps) {
   // Proposals stay in the main process; the renderer only ever sends song IDs back.
   const proposals = new Map();
   const snapshots = new WeakMap();
-  const snapshotKeys = ["title", "artist", "album", "genre", "filePath", "coverPath", "coverSource", "coverUpdatedAt"];
+  const metadataKeys = ["title", "artist", "album", "genre", "filePath", "albumArtist", "track", "disc", "year"];
+  const snapshotKeys = [...metadataKeys, "coverPath", "coverSource", "coverUpdatedAt"];
   const snapshot = song => {
     const stat = fs.statSync(song.filePath);
     return { fields: Object.fromEntries(snapshotKeys.map(key => [key, song[key] ?? null])), size: stat.size, mtimeMs: stat.mtimeMs };
@@ -153,7 +154,7 @@ function registerTaggingIpc(router, deps) {
       try {
         if (!proposal.previewId || payload.previewIds?.[id] !== proposal.previewId) throw new Error("Preview changed since it was shown; look up the song again before applying");
         const baseline = snapshots.get(proposal);
-        const keys = proposal.coverPath ? snapshotKeys : snapshotKeys.slice(0, 5);
+        const keys = proposal.coverPath ? snapshotKeys : metadataKeys;
         if (!baseline || keys.some(key => (song[key] ?? null) !== baseline.fields[key])) {
           throw new Error("Metadata changed since preview; look up the song again before applying");
         }
@@ -164,7 +165,9 @@ function registerTaggingIpc(router, deps) {
           await writeMusicBrainzTags({ filePath: song.filePath, tags: proposal.tags, ids: proposal.ids, cover: proposal.coverPath, ffmpegPath, parseFile, trashItem: (file) => shell.trashItem(file) });
           written += 1;
         }
-        const patch = Object.fromEntries(["title", "artist", "album", "genre"].map((key) => [key, proposal.tags[key]]).filter(([, value]) => value));
+        const patch = Object.fromEntries(["title", "artist", "album", "genre", "albumArtist", "year"].map((key) => [key, proposal.tags[key]]).filter(([, value]) => value));
+        if (proposal.tags.trackNumber > 0) patch.track = proposal.tags.trackNumber;
+        if (proposal.tags.discNumber > 0) patch.disc = proposal.tags.discNumber;
         if (write && proposal.coverPath) {
           const metadata = await readLocalAudioMetadata(song.filePath, { readCover: true });
           if (metadata?.embeddedCoverPath) Object.assign(patch, { coverPath: metadata.embeddedCoverPath, coverSource: "embedded", coverUpdatedAt: new Date().toISOString() });

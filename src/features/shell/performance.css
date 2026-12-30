@@ -9,7 +9,6 @@
 /* Dense virtualized/list content should not reserve a GPU layer per row forever. */
 body.localtifyPerf .app :is(
   .songRow,
-  .libraryRow,
   .playlistTrackRow,
   .playlistSongRow,
   .trackRow,
@@ -21,7 +20,6 @@ body.localtifyPerf .app :is(
 
 body.localtifyPerf .app :is(
   .songRow,
-  .libraryRow,
   .playlistTrackRow,
   .playlistSongRow,
   .trackRow,

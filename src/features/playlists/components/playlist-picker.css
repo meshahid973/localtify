@@ -1,7 +1,7 @@
 /* "Add to playlist" picker. Owned here (not playlists.css) because the picker opens from any page,
    while playlists.css only loads with the Playlists page. */
 .app .modalWrap.playlistPickerWrap {
-  inset: var(--localtify-titlebar-height, 48px) 0 92px 0 !important;
+  inset: var(--localtify-titlebar-height, 48px) 0 var(--player-size-used, 92px) !important;
   z-index: 150 !important;
   grid-template-rows: minmax(0, 1fr);
   background: var(--lt-overlay-scrim, rgba(0,0,0,.62)) !important;
@@ -107,9 +107,6 @@
 }
 .app .playlistPickerCreate .mainAction:disabled { cursor: not-allowed; opacity: .45; }
 
-@media (max-width: 520px) {
-  .playlistPickerCreate { grid-template-columns: minmax(0,1fr) auto; }
-}
 @media (max-width: 360px) {
   .playlistPickerCreate { grid-template-columns: 1fr; }
 }

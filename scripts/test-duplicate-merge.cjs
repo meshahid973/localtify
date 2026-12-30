@@ -31,6 +31,7 @@ if (!process.argv.includes("--fixture")) {
   event.run("e1", "copy"); event.run("e2", "copy-2"); event.run("e3", "keep");
   inspect.prepare("INSERT INTO lyrics_selections (songId, lrclibId, lyricsResult, offsetMs) VALUES ('copy', 7, NULL, 250)").run();
 
+  db.writeLikeClock("copy",125); db.writeLikeClock("keep",100);
   assert.deepEqual(db.mergeDuplicateSongs([{ keepId: "keep", removeIds: ["copy", "copy-2"] }]), ["copy", "copy-2"]);
   const kept = inspect.prepare("SELECT liked, playCount, lastPlayed FROM songs WHERE id = 'keep'").get();
   assert.deepEqual(kept, { liked: 1, playCount: 8, lastPlayed: "2026-10-20T00:00:00.000Z" });
@@ -40,8 +41,82 @@ if (!process.argv.includes("--fixture")) {
   assert.deepEqual(playlists["only-copy"], ["keep", "other"], "the kept song takes the removed copy's place");
   assert.equal(inspect.prepare("SELECT COUNT(*) AS n FROM play_events WHERE songId = 'keep'").get().n, 3, "history moves instead of cascading away");
   assert.equal(inspect.prepare("SELECT offsetMs FROM lyrics_selections WHERE songId = 'keep'").get().offsetMs, 250);
+  assert.equal(db.resolveSongRedirect("copy"),"keep");
+  assert.equal(db.readLikeClock("keep"),125);
+  assert.equal(db.resolveSongRedirect("copy-2"),"keep");
   assert.throws(() => db.mergeDuplicateSongs([{ keepId: "keep", removeIds: ["other"] }, { keepId: "keep", removeIds: ["gone"] }]), /no longer in the library/);
   assert.ok(inspect.prepare("SELECT 1 FROM songs WHERE id = 'other'").get(), "a failed merge changes nothing");
-  inspect.close();
-  console.log("[duplicate-merge] likes, plays, playlists, history, lyrics and rollback passed");
+  assert.equal(db.resolveSongRedirect("other"),null,"redirect creation is rolled back with the merge");
+  async function reviewAndMerge() {
+    const { registerDuplicateIpc } = require("../electron/ipc/library-duplicates.cjs");
+    const handlers = new Map(); const trashed = [];
+    const backups = [];
+    let duringTrash = () => {}, afterMerge = () => {};
+    registerDuplicateIpc({ handle: (name, fn) => handlers.set(name, fn) }, {
+      shell: { trashItem: async (file) => { await duringTrash(file); trashed.push(file); } }, getDatabasePath: () => databasePath, getSongs: db.getSongs,
+      getAudioProfiles: db.getAudioProfiles, mergeDuplicates: merges => {const result=db.mergeDuplicateSongs(merges); afterMerge(); return result;},
+      backupDatabase: (reason) => backups.push(db.backupDatabase(reason)), clearFileInfoCache() {}, listSongsShaped: db.getSongs
+    });
+    const event = { sender: {} };
+    const scan = () => handlers.get("library:find-duplicates")(event);
+    const merge = (reviewId, keepId, removeId) => handlers.get("library:merge-duplicates")(event,
+      { reviewId, merges: [{ keepId, removeIds: [removeId] }], moveToTrash: true });
+    for (const [id, duration] of [["short", 100], ["middle", 103], ["long", 106]]) {
+      add(id, { title: "Duplicate review fixture", duration });
+      fs.writeFileSync(path.join(root, id + ".mp3"), "synthetic fixture bytes");
+    }
+    const [first, coalesced] = await Promise.all([scan(), scan()]);
+    assert.ok(first.ok, first.message);
+    assert.equal(first.reviewId, coalesced.reviewId);
+    assert.equal((await merge(first.reviewId, "short", "long")).ok, false);
+    const second = await scan();
+    assert.equal((await merge(first.reviewId, "short", "middle")).ok, false, "an obsolete review is rejected");
+    fs.appendFileSync(path.join(root, "middle.mp3"), "replacement");
+    assert.equal((await merge(second.reviewId, "short", "middle")).ok, false, "a changed file is not trashed");
+    const third = await scan();
+    inspect.prepare("UPDATE songs SET duration = 190 WHERE id = 'middle'").run();
+    assert.equal((await merge(third.reviewId, "short", "middle")).ok, false, "changed library evidence is rechecked");
+    assert.equal(backups.length, 0); assert.deepEqual(trashed, []);
+    inspect.prepare("UPDATE songs SET duration = 103 WHERE id = 'middle'").run();
+    const current = await scan();
+    duringTrash = file => {
+      assert.throws(() => db.insertSongs([{id:"in-flight",title:"New import",filePath:file}]),/cleanup is moving/);
+      assert.throws(() => db.relinkSongPaths([{id:"other",oldPath:path.join(root,"other.mp3"),newPath:file}]),/cleanup is moving/);
+    };
+    const applied = await merge(current.reviewId, "short", "middle");
+    assert.ok(applied.ok, applied.message);
+    assert.equal(applied.removedCount, 1);
+    assert.deepEqual(trashed, [path.join(root, "middle.mp3")]);
+    assert.equal(backups.length, 1);
+    assert.ok(fs.existsSync(backups[0]));
+    assert.ok(inspect.prepare("SELECT 1 FROM songs WHERE id = 'long'").get());
+
+    for (const id of ["new-keep","new-remove"]) {
+      fs.writeFileSync(path.join(root,id+".mp3"),"synthetic fixture bytes");
+      add(id,{title:"Reimport race fixture",duration:100});
+    }
+    const reimportReview = await scan();
+    afterMerge = () => db.insertSongs([{id:"fresh-import",filePath:path.join(root,"new-remove.mp3"),title:"Fresh import"}]);
+    const reimported = await merge(reimportReview.reviewId,"new-keep","new-remove");
+    assert.equal(reimported.ok,true);
+    assert.equal(reimported.trashed,0,"a newly referenced file stays on disk");
+    assert.equal(reimported.skippedShared,1);
+    assert.ok(db.getSong("fresh-import"));
+    assert.deepEqual(trashed,[path.join(root,"middle.mp3")]);
+
+    // A second merge retargets every historical alias atomically.
+    fs.writeFileSync(path.join(root,"survivor.mp3"),"synthetic fixture");
+    add("survivor");
+    db.mergeDuplicateSongs([{keepId:"survivor",removeIds:["keep"]}]);
+    assert.equal(db.resolveSongRedirect("copy"),"survivor");
+    assert.equal(db.resolveSongRedirect("copy-2"),"survivor");
+    assert.equal(db.resolveSongRedirect("keep"),"survivor");
+    db.deleteSong("survivor");
+    assert.equal(db.resolveSongRedirect("copy"),null);
+
+  }
+  reviewAndMerge().then(() => {
+    inspect.close();
+    console.log("[duplicate-merge] likes, plays, playlists, history, lyrics, rollback and reviewed file safety passed");
+  }).catch((error) => { inspect.close(); console.error(error); process.exitCode = 1; });
 }

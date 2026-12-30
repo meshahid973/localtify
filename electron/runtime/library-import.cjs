@@ -51,7 +51,7 @@ function createLibraryImportRuntime({getSongs, getSong, insertSongs, patchSong, 
     }
     const durationMs = Math.max(0, Number(metadata?.durationMs || options.durationMs || 0));
     const duration = Math.max(0, Number(metadata?.duration || Math.round(durationMs / 1000) || options.duration || 0));
-    return { id, title, artist, album, genre, filePath, coverPath: coverResult.coverPath || "", coverSource: coverResult.coverSource || "none", coverUpdatedAt: coverResult.coverUpdatedAt || new Date().toISOString(), duration, durationMs: durationMs || (duration > 0 ? duration * 1000 : 0), track: Number(metadata?.track || 0) || 0, disc: Number(metadata?.disc || 0) || 0, year: metadata?.year || "", bitrate: 0, addedAt: Date.now() };
+    return { id, title, artist, album, albumArtist: metadata?.albumArtist || null, genre, filePath, coverPath: coverResult.coverPath || "", coverSource: coverResult.coverSource || "none", coverUpdatedAt: coverResult.coverUpdatedAt || new Date().toISOString(), duration, durationMs: durationMs || (duration > 0 ? duration * 1000 : 0), track: Number(metadata?.track || 0) || 0, disc: Number(metadata?.disc || 0) || 0, year: metadata?.year || "", bitrate: 0, addedAt: Date.now() };
   }
 
   async function listAudioFilesInDirectory(directory, options = {}) {
@@ -275,6 +275,9 @@ function createLibraryImportRuntime({getSongs, getSong, insertSongs, patchSong, 
         if (artist && (!song.artist || song.artist === "unknown artist")) patch.artist = artist;
         if (album && (!song.album || song.album === "local files")) patch.album = album;
         if (genre && (force || !song.genre)) patch.genre = genre;
+        for (const field of ["albumArtist", "track", "disc", "year"]) {
+          if (!song[field] && metadata?.[field]) patch[field] = metadata[field];
+        }
       }
       const metadataDurationMs = Math.max(0, Number(metadata?.durationMs || 0), Number(metadata?.duration || 0) > 0 ? Number(metadata.duration) * 1000 : 0);
       if (!coverOnly && metadataDurationMs > 0 && (force || Number(song.duration || 0) <= 0 || Number(song.durationMs || 0) <= 0)) {

@@ -72,6 +72,35 @@ test("merges are only accepted for songs a fresh scan still groups together", ()
   for (const bad of [null, [], [{ keepId: "x1", removeIds: [] }], [{ keepId: 1, removeIds: ["x2"] }]]) assert.throws(() => validateMerges(bad, sets));
 });
 
+test("a reviewed survivor can only remove its direct matches, including across ambiguous audio or track numbers", async () => {
+  const source = fs.readFileSync(new URL("../../src/features/library/duplicates/duplicatePlan.ts", import.meta.url), "utf8");
+  const compiled = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ES2022 } }).outputText;
+  const { buildMerges, defaultChoices, recommendedChoice } = await import(`data:text/javascript;base64,${Buffer.from(compiled).toString("base64")}`);
+  const ids = ["a|first", "bridge", "c"];
+  for (const rule of ["duration", "audio", "album"]) {
+    const vectors = new Map();
+    const songs = ids.map((id, index) => {
+      if (rule === "audio") {
+        const angle = index * Math.PI / 9;
+        vectors.set(id, vector([Math.cos(angle), Math.sin(angle)]));
+      }
+      const file = rule === "album" ? ["/m/A/01 first", "/m/B/free", "/m/A/02 last"][index] : `/m/${index}/track`;
+      return song(file + ".mp3", "Same title", { id, duration: rule === "duration" ? 100 + index * 3 : 100 });
+    });
+    const sets = findDuplicates(songs, { vectors });
+    assert.equal(sets.length, 1, rule);
+    const selected = (id) => buildMerges(sets, new Map([[sets[0].id, id]]));
+    assert.deepEqual(selected(ids[0]), [{ keepId: ids[0], removeIds: [ids[1]] }], rule);
+    assert.deepEqual(new Set(selected(ids[1])[0].removeIds), new Set([ids[0], ids[2]]), rule);
+    for (const id of ids) assert.deepEqual(validateMerges(selected(id), sets), selected(id));
+    assert.throws(() => validateMerges([{ keepId: ids[0], removeIds: [ids[2]] }], sets), /no longer duplicates/, rule);
+    if (rule !== "audio") {
+      assert.equal(defaultChoices(sets).size, 0);
+      assert.equal(typeof recommendedChoice(sets[0]), "string", "metadata-only matches can be explicitly selected");
+    }
+  }
+});
+
 test("review choices keep a whole copy and fall back only for tracks the copy lacks", async () => {
   const source = fs.readFileSync(new URL("../../src/features/library/duplicates/duplicatePlan.ts", import.meta.url), "utf8");
   const compiled = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ES2022, target: ts.ScriptTarget.ES2022 } }).outputText;

@@ -1,3 +1,5 @@
+const { legacyPairingBinding } = require("../db/phone-sync.cjs");
+const { normalizePlayEvent } = require("../db/play-events.cjs");
 const { requireSmartRules } = require("../playlist-rules.cjs");
 const crypto = require("node:crypto");
 const fs = require("node:fs");
@@ -90,6 +92,8 @@ function cleanPlaylist(value) {
  * the phone pulls a snapshot, merges its own edits against the previous snapshot, then pushes them here.
  */
 function createSyncServer({ repositories, coverPath, statePath, serverName = "computer", platform = process.platform, appVersion = "", onChanged = () => {}, callFeature = null, onPlayEvent = () => {}, onLiveEvent = () => {}, liveOptions = {}, now = Date.now }) {
+  const durableLibraryId = repositories.sync.libraryIdentity?.();
+  const legacyFingerprint = repositories.sync.legacyPairingFingerprint?.();
   let state = readState();
   const live = createLiveHub({ repositories, serverName, now, toComputer: onLiveEvent, ...liveOptions });
   let server = null;
@@ -98,9 +102,12 @@ function createSyncServer({ repositories, coverPath, statePath, serverName = "co
   function readState() {
     try {
       const parsed = JSON.parse(fs.readFileSync(statePath, "utf8"));
-      return { enabled: parsed.enabled === true, devices: Array.isArray(parsed.devices) ? parsed.devices : [] };
+      const libraryId = durableLibraryId || (typeof parsed.libraryId === "string" && parsed.libraryId ? parsed.libraryId : crypto.randomUUID());
+      const changedLibrary = parsed.libraryId ? parsed.libraryId !== libraryId :
+        Boolean(durableLibraryId && (!legacyFingerprint || legacyPairingBinding(parsed)?.fingerprint !== legacyFingerprint));
+      return { libraryId, enabled: parsed.enabled === true, devices: !changedLibrary && Array.isArray(parsed.devices) ? parsed.devices : [] };
     } catch {
-      return { enabled: false, devices: [] };
+      return { libraryId: durableLibraryId || crypto.randomUUID(), enabled: false, devices: [] };
     }
   }
 
@@ -109,6 +116,13 @@ function createSyncServer({ repositories, coverPath, statePath, serverName = "co
     const temp = `${statePath}.tmp`;
     fs.writeFileSync(temp, JSON.stringify(state, null, 2), { mode: 0o600 });
     fs.renameSync(temp, statePath);
+  }
+
+  if (durableLibraryId && state.devices.length) {
+    try {
+      writeState();
+      if (legacyFingerprint) repositories.sync.clearLegacyPairingFingerprint?.();
+    } catch { state.devices = []; }
   }
 
   function newPairingCode() {
@@ -137,7 +151,7 @@ function createSyncServer({ repositories, coverPath, statePath, serverName = "co
     });
     const settings = repositories.settings?.get?.() || {};
     return {
-      protocol: PROTOCOL, smartPlaylists: 1,
+      protocol: PROTOCOL, libraryId: state.libraryId, smartPlaylists: 1,
       // Phones that know the live connection use it; older ones ignore the field and keep syncing in batches.
       live: LIVE_VERSION,
       // So the phone can say "Mac" or "PC"; a pairing made before this was sent learns it at the next sync.
@@ -145,6 +159,7 @@ function createSyncServer({ repositories, coverPath, statePath, serverName = "co
       serverTime: now(),
       features: Object.fromEntries(FEATURE_SETTINGS.filter((key) => settings[key] !== undefined).map((key) => [key, settings[key]])),
       songs,
+      songRedirects: repositories.sync.listSongRedirects?.() ?? [],
       playlists: repositories.playlists.get(),
       listeningCounts: repositories.listening.counts?.() ?? null
     };
@@ -155,6 +170,7 @@ function createSyncServer({ repositories, coverPath, statePath, serverName = "co
   async function snapshotAsync(includeSmart = true) {
     const source = repositories.songs.list();
     const playlists = repositories.playlists.get().filter(item => includeSmart || !item.rules);
+    const redirects = repositories.sync.listSongRedirects?.() ?? [];
     const listeningCounts = includeSmart ? repositories.listening.counts?.() ?? null : undefined;
     const songs = [];
     for (let offset = 0; offset < source.length; offset += 32) {
@@ -169,9 +185,9 @@ function createSyncServer({ repositories, coverPath, statePath, serverName = "co
     }
     const settings = repositories.settings?.get?.() || {};
     return {
-      protocol: PROTOCOL, smartPlaylists: 1, live: LIVE_VERSION, platform, serverTime: now(),
+      protocol: PROTOCOL, libraryId: state.libraryId, smartPlaylists: 1, live: LIVE_VERSION, platform, serverTime: now(),
       features: Object.fromEntries(FEATURE_SETTINGS.filter(key => settings[key] !== undefined).map(key => [key, settings[key]])),
-      songs, playlists, listeningCounts
+      songs, playlists, listeningCounts, songRedirects: redirects
     };
   }
 
@@ -237,11 +253,26 @@ function createSyncServer({ repositories, coverPath, statePath, serverName = "co
     const result = { songs: 0, playlists: 0, playEvents: 0 };
     const finishedEvents = [];
     const likes = [];
+    const resolved = new Map();
+    const songId = id => {
+      if (resolved.has(id)) return resolved.get(id);
+      const actual = repositories.songs.get(id)?.id ?? repositories.sync.resolveSongRedirect?.(id);
+      if (!actual) throw new Error("A song with pending changes is no longer on the desktop. Restore it or pause the pairing and archive the changes. No edits from this batch were applied.");
+      resolved.set(id, actual);
+      return actual;
+    };
     const changes = body?.songs && typeof body.songs === "object" ? body.songs : {};
-    for (const [id, raw] of Object.entries(changes)) {
-      const song = repositories.songs.get(id);
+    const edits = Object.entries(changes).flatMap(([id, raw]) => {
       const change = cleanSongChange(raw);
-      if (!song || !change) continue;
+      return change && (change.delta || change.lastPlayed || Object.keys(change.patch).length) ? [[songId(id), change]] : [];
+    });
+    const put = Array.isArray(body?.playlists?.put) ? body.playlists.put.map(cleanPlaylist).filter(Boolean) : [];
+    for (const playlist of put) if (!playlist.rules) playlist.songIds = [...new Set(playlist.songIds.map(songId))];
+    const pendingEvents = Array.isArray(body?.playEvents) ? body.playEvents.slice(0, 20000).map(raw => normalizePlayEvent(raw)).filter(Boolean) : [];
+    const events = pendingEvents.map(event => ({...event,songId:songId(event.songId)}));
+    for (const [id, change] of edits) {
+      const song = repositories.songs.get(id);
+      if (!song) throw new Error("Desktop library changed during sync. Please retry.");
       const { liked, ...patch } = change.patch;
       // A like that already arrived live, or was overtaken by a newer tap on another device, changes nothing.
       // Phones from before the live connection send no time: their edit wins, as it always did.
@@ -252,7 +283,6 @@ function createSyncServer({ repositories, coverPath, statePath, serverName = "co
       if (Object.keys(patch).length ? repositories.songs.patch(id, patch) : like?.applied) result.songs += 1;
     }
 
-    const put = Array.isArray(body?.playlists?.put) ? body.playlists.put.map(cleanPlaylist).filter(Boolean) : [];
     const removed = new Set(Array.isArray(body?.playlists?.delete) ? body.playlists.delete.filter((id) => typeof id === "string") : []);
     if (put.length || removed.size) {
       const byId = new Map(put.map((playlist) => [playlist.id, playlist]));
@@ -264,7 +294,6 @@ function createSyncServer({ repositories, coverPath, statePath, serverName = "co
       result.playlists = put.length + removed.size;
     }
 
-    const events = Array.isArray(body?.playEvents) ? body.playEvents.slice(0, 20000) : [];
     for (const event of events) {
       if (!repositories.listening.record(event)) continue;
       result.playEvents += 1;
@@ -330,6 +359,8 @@ function createSyncServer({ repositories, coverPath, statePath, serverName = "co
         pairing.attempts += 1;
         return send(response, 403, { error: "Wrong pairing code" });
       }
+      if (body.inspectLibrary === true) return send(response, 200, {libraryId: state.libraryId});
+      if (body.expectedLibraryId && body.expectedLibraryId !== state.libraryId) return send(response, 409, {code: "DIFFERENT_LIBRARY", error: "Different desktop library"});
       pairing = null;
       const token = crypto.randomBytes(32).toString("base64url");
       const device = {
@@ -341,8 +372,9 @@ function createSyncServer({ repositories, coverPath, statePath, serverName = "co
       };
       state.devices.push(device);
       writeState();
+      if (legacyFingerprint) repositories.sync.clearLegacyPairingFingerprint?.();
       onChanged({ devices: true });
-      return send(response, 200, { token, deviceId: device.id, name: serverName, platform });
+      return send(response, 200, { token, libraryId: state.libraryId, deviceId: device.id, name: serverName, platform });
     }
 
     const device = deviceForRequest(request);

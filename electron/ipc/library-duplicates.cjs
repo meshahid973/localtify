@@ -2,73 +2,130 @@
 
 const fs = require("node:fs");
 const path = require("node:path");
-const { findDuplicates, validateMerges } = require("../library-duplicates.cjs");
+const { withTrashReservation } = require("../runtime/library-file-guard.cjs");
+const { Worker } = require("node:worker_threads");
+const { randomUUID } = require("node:crypto");
+const { fileStamp, reviewKey, directRecordingMatch, validateMerges } = require("../library-duplicates.cjs");
 const { readNormalizedVector } = require("../analysis/similarity.cjs");
 const { MODEL, ANALYZER_VERSION } = require("../analysis/model.cjs");
+
+const fileKey = file => process.platform === "win32" ? path.resolve(file).toLowerCase() : path.resolve(file);
 
 /** Never trash a file that a kept song still references, or delete the same path twice. */
 function removableFiles(songs, removedIds) {
   const removed = new Set(removedIds);
-  const key = (file) => process.platform === "win32" ? path.resolve(file).toLowerCase() : path.resolve(file);
-  const retained = new Set(songs.filter((song) => !removed.has(song.id) && song.filePath).map((song) => key(song.filePath)));
+  const retained = new Set(songs.filter((song) => !removed.has(song.id) && song.filePath).map((song) => fileKey(song.filePath)));
   const seen = new Set();
   const files = [];
   let skippedShared = 0;
   for (const song of songs) {
     if (!removed.has(song.id) || !song.filePath) continue;
-    const fileKey = key(song.filePath);
-    if (retained.has(fileKey) || seen.has(fileKey)) { skippedShared++; continue; }
-    seen.add(fileKey);
+    const candidate = fileKey(song.filePath);
+    if (retained.has(candidate) || seen.has(candidate)) { skippedShared++; continue; }
+    seen.add(candidate);
     files.push(song.filePath);
   }
   return { files, skippedShared };
 }
 
-/** Duplicate review: scanning is read-only; merging re-checks the plan against a fresh scan and backs up first. */
+function runScan(data) {
+  return new Promise((resolve, reject) => {
+    const worker = new Worker(path.join(__dirname, "../library-duplicates-worker.cjs"), { workerData: data });
+    worker.once("message", resolve);
+    worker.once("error", reject);
+    worker.once("exit", () => reject(new Error("Duplicate scan stopped")));
+  });
+}
+
 function registerDuplicateIpc(router, deps) {
-  const { shell, getSongs, getAudioProfiles, mergeDuplicates, backupDatabase, clearFileInfoCache, listSongsShaped } = deps;
+  const { shell, getDatabasePath, getSongs, getSongsRevision, getAudioProfiles, mergeDuplicates, backupDatabase, clearFileInfoCache, listSongsShaped } = deps;
+  const reviews = new WeakMap();
+  let scanning;
+  let merging = false;
+  const stale = () => new Error("The reviewed files changed. Scan again.");
 
-  async function scan() {
-    const songs = getSongs();
-    const fileSizes = new Map();
-    // Bound filesystem requests: a large library should not create thousands of pending stats at once.
-    for (let index = 0; index < songs.length; index += 32) {
-      await Promise.all(songs.slice(index, index + 32).map(async (song) => {
-        try { const stat = await fs.promises.stat(song.filePath); if (stat.isFile()) fileSizes.set(song.id, stat.size); } catch { /* missing files are skipped */ }
-      }));
-    }
-    const vectors = new Map();
-    for (const row of getAudioProfiles(MODEL.id, ANALYZER_VERSION)) {
-      const vector = readNormalizedVector(row.vector);
-      if (vector) vectors.set(row.songId, vector);
-    }
-    const present = songs.filter((song) => fileSizes.has(song.id));
-    return { songs, sets: findDuplicates(present, { vectors, fileSizes }), scanned: present.length, analyzed: vectors.size };
-  }
-
-  router.handle("library:find-duplicates", async () => {
+  router.handle("library:find-duplicates", async (event) => {
+    if (merging) return { ok: false, message: "Library cleanup is busy. Please retry." };
     try {
-      const { sets, scanned, analyzed } = await scan();
-      return { ok: true, sets, scanned, analyzed };
+      if (!scanning) {
+        scanning = runScan({ databasePath: getDatabasePath() }).then((result) => ({ ...result, reviewId: randomUUID() }))
+          .finally(() => { scanning = undefined; });
+      }
+      const { sets, reviewed, scannedPaths, unavailablePaths, scanned, analyzed, reviewId } = await scanning;
+      reviews.set(event.sender, { reviewId, reviewed, sets, scannedPaths, unavailablePaths });
+      return { ok: true, sets, scanned, analyzed, reviewId };
     } catch (error) {
       console.log("[localitfy duplicate scan error]", error?.message || error);
       return { ok: false, message: "Could not scan for duplicates. Please retry." };
     }
   });
 
-  router.handle("library:merge-duplicates", async (_event, payload = {}) => {
+  router.handle("library:merge-duplicates", async (event, payload = {}) => {
+    if (merging || scanning) return { ok: false, message: "Library cleanup is busy. Please retry." };
+    merging = true;
     try {
-      const { songs, sets } = await scan();
-      const merges = validateMerges(payload?.merges, sets);
-      const { files: trashCandidates, skippedShared } = removableFiles(songs, merges.flatMap((item) => item.removeIds));
+      const review = reviews.get(event.sender);
+      if (!review || review.reviewId !== payload?.reviewId) throw stale();
+      const merges = validateMerges(payload?.merges, review.sets);
+      const ids = merges.flatMap(({ keepId, removeIds }) => [keepId, ...removeIds]);
+      for (let i = 0; i < ids.length; i += 32) {
+        await Promise.all(ids.slice(i, i + 32).map(async (id) => {
+          const file = review.reviewed.get(id);
+          const stat = await fs.promises.stat(file.path, { bigint: true }).catch(() => null);
+          if (!stat || file.stamp !== fileStamp(stat)) throw stale();
+        }));
+      }
+
+      const songs = getSongs();
+      const byId = new Map(songs.map((song) => [song.id, song]));
+      if (ids.some((id) => !byId.has(id) || reviewKey(byId.get(id)) !== review.reviewed.get(id).key)) throw stale();
+      const vectors = new Map();
+      for (const row of getAudioProfiles(MODEL.id, ANALYZER_VERSION, ids)) {
+        const vector = readNormalizedVector(row.vector);
+        if (vector) vectors.set(row.songId, vector);
+      }
+      for (const { keepId, removeIds } of merges) {
+        for (const id of removeIds) {
+          const match = directRecordingMatch(byId.get(keepId), byId.get(id), vectors);
+          if (!match || (match.audio === null && review.reviewed.get(id).needsAudio)) throw stale();
+        }
+      }
+      const removedIds = merges.flatMap((item) => item.removeIds);
+      let { files: trashCandidates, skippedShared } = removableFiles(songs, removedIds);
       // Fail closed: no backup, no merge.
       backupDatabase("before-duplicate-merge");
       const removed = mergeDuplicates(merges);
+      reviews.delete(event.sender);
       clearFileInfoCache();
       let trashed = 0; let trashFailed = 0;
       if (payload?.moveToTrash === true) {
-        for (const file of trashCandidates) {
-          try { await shell.trashItem(file); trashed += 1; } catch { trashFailed += 1; }
+        const expected = new Map();
+        for (const { keepId, removeIds } of merges) for (const id of removeIds) {
+          const file = review.reviewed.get(id);
+          expected.set(file.path, { file, keep: review.reviewed.get(keepId) });
+        }
+        let checkedRevision, currentPaths = new Set(), newPaths = false;
+        for (const path of trashCandidates) {
+          const { file, keep } = expected.get(path);
+          if (file.shared) { skippedShared++; continue; }
+          try {
+            const [removedNow, keptNow] = await Promise.all([file.path, keep.path].map((name) => fs.promises.stat(name, { bigint: true })));
+            if (fileStamp(removedNow) !== file.stamp || fileStamp(keptNow) !== keep.stamp) throw stale();
+            // An import or relink may have completed after the review and while the file stats awaited.
+            const moved = await withTrashReservation(path, fileName => shell.trashItem(fileName), () => {
+              const revision = getSongsRevision?.();
+              if (revision === undefined || revision !== checkedRevision) {
+                const current = getSongs();
+                newPaths = current.some(song => !review.scannedPaths.has(song.filePath));
+                currentPaths = new Set(current.filter(song=>song.filePath).map(song=>fileKey(song.filePath)));
+                checkedRevision = revision;
+              }
+              if (newPaths || review.unavailablePaths.some(name => fs.existsSync(name))) return false;
+              return !currentPaths.has(fileKey(path)) &&
+                fileStamp(fs.statSync(file.path,{bigint:true})) === file.stamp && fileStamp(fs.statSync(keep.path,{bigint:true})) === keep.stamp;
+            });
+            if (moved) trashed += 1; else skippedShared++;
+          } catch { trashFailed += 1; }
         }
       }
       return { ok: true, removedCount: removed.length, trashed, trashFailed,
@@ -76,7 +133,7 @@ function registerDuplicateIpc(router, deps) {
     } catch (error) {
       console.log("[localitfy duplicate merge error]", error?.message || error);
       return { ok: false, message: error?.message || "Could not merge duplicates. Nothing was changed." };
-    }
+    } finally { merging = false; }
   });
 }
 

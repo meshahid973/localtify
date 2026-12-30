@@ -38,16 +38,18 @@ export default function CollectionHero({ typeLabel, title, cover, round = false,
         <IconButton className="collectionIconButton" type="button" onClick={() => void onQueue()} disabled={!playable} aria-label={`add ${title} to queue`} title="Add to queue">
           <ListEnd size={17} strokeWidth={2.2} aria-hidden="true" />
         </IconButton>
-        {search ? <div className="collectionHeroSearch">{search}</div> : null}
-        {sort ? <select className="pageHeaderSearch collectionSort" aria-label="Sort collection tracks" value={sort.value} onChange={event=>sort.onChange(event.currentTarget.value as LibrarySortMode)}>
-          <option value="library">{sort.defaultLabel || "Default order"}</option>
-          <option value="title">Title</option><option value="artist">Artist</option>
-          <option value="recent">Recently added</option><option value="plays">Most played</option>
-        </select> : null}
         {children}
         <IconButton className="collectionIconButton" type="button" onClick={(event) => void onMore(event)} aria-label={`more options for ${title}`} title="More options">
           <MoreHorizontal size={18} strokeWidth={2.2} aria-hidden="true" />
         </IconButton>
+        {search || sort ? <div className="collectionHeroFilters">
+          {search ? <div className="collectionHeroSearch">{search}</div> : null}
+          {sort ? <select className="pageHeaderSearch collectionSort" aria-label="Sort collection tracks" value={sort.value} onChange={event=>sort.onChange(event.currentTarget.value as LibrarySortMode)}>
+            <option value="library">{sort.defaultLabel || "Default order"}</option>
+            <option value="title">Title</option><option value="artist">Artist</option>
+            <option value="recent">Recently added</option><option value="plays">Most played</option>
+          </select> : null}
+        </div> : null}
       </>} />
   );
 }

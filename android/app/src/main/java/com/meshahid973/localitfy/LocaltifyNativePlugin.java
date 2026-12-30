@@ -153,7 +153,14 @@ public class LocaltifyNativePlugin extends Plugin {
                     try (InputStream in = stream) {
                         byte[] chunk = new byte[16384];
                         int read;
-                        while ((read = in.read(chunk)) != -1) buffer.write(chunk, 0, read);
+                        while ((read = in.read(chunk)) != -1) {
+                            // Metadata is delivered to the WebView as one JSON string. Never parse a partial snapshot.
+                            if (buffer.size() + read > 16 * 1024 * 1024) {
+                                call.reject("Response exceeds the phone metadata limit", "RESPONSE_TOO_LARGE");
+                                return;
+                            }
+                            buffer.write(chunk, 0, read);
+                        }
                     }
                 }
                 JSObject result = new JSObject();
@@ -232,7 +239,7 @@ public class LocaltifyNativePlugin extends Plugin {
         try {
             File file = resolve(call.getString("path"));
             JSObject result = new JSObject();
-            result.put("deleted", file.isFile() && file.delete());
+            result.put("deleted", !file.exists() || (file.isFile() && file.delete()));
             call.resolve(result);
         } catch (IOException error) {
             call.reject(error.getMessage());

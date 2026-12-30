@@ -3,7 +3,7 @@ import type { Song } from "../../features/library/song.types";
 import type { Settings } from "../../features/settings/settings.types";
 import type { PlayEvent } from "../../features/player/listeningHistory";
 import { LocaltifyNative } from "./native";
-import { readValue, writeValues } from "./store";
+import { readValue, writeValues, writeFileEntry } from "./store";
 import type { SyncPlaylist, SyncSongFields } from "./syncMerge";
 import type { SyncBatch } from "./syncExchange";
 
@@ -11,13 +11,13 @@ export type FileInfo = { size: number; mtimeMs: number; ext: string };
 /** A song as the Mac sends it: library fields plus the versions of its audio and cover files. */
 export type RemoteSong = SyncSongFields & Record<string, unknown> & { file: FileInfo; cover: FileInfo | null };
 /** `platform` is the computer's process.platform ("darwin", "win32", "linux"), for calling it a Mac or a PC. */
-export type Pairing = { url: string; token: string; name: string; platform?: string; sequence?: number };
+export type Pairing = { url: string; token: string; name: string; platform?: string; sequence?: number; libraryId?: string };
 export type SyncRecord = { at: number; ok: boolean; message: string };
-type Saved = "recoveryArchives" | "detachedPairing" | "remoteSongs" | "edits" | "base" | "playlists" | "settings" | "macFeatures" | "pendingEvents" | "listeningCounts" | "files" | "pairing" | "lastSync" | "pendingSync" | "likeClock" | "clockOffset";
+type Saved = "owner" | "recoveryArchives" | "detachedPairing" | "remoteSongs" | "edits" | "base" | "playlists" | "settings" | "macFeatures" | "pendingEvents" | "listeningCounts" | "files" | "pairing" | "lastSync" | "pendingSync" | "likeClock" | "clockOffset";
 
-type LocalFiles = Record<string, { audio?: string; audioExt?: string; cover?: string; coverExt?: string }>;
+type LocalFiles = Record<string, { audio?: string; audioExt?: string; cover?: string; coverExt?: string; retired?: string[] }>;
 
-type RecoveryArchive = { at: number; computer: Omit<Pairing, "token">; batch: Omit<SyncBatch, "pairingToken">; remoteSongs: RemoteSong[]; edits: Record<string, Partial<Song>>; base: PhoneLibrary["base"]; playlists: SyncPlaylist[]; pendingEvents: PlayEvent[] };
+type RecoveryArchive = { at: number; computer: Omit<Pairing, "token">; batch?: Omit<SyncBatch, "pairingToken">; remoteSongs: RemoteSong[]; edits: Record<string, Partial<Song>>; base: PhoneLibrary["base"]; playlists: SyncPlaylist[]; pendingEvents: PlayEvent[] };
 
 export const fileKey = (info: FileInfo | null | undefined) => (info ? `${info.size}-${info.mtimeMs}` : "");
 
@@ -36,6 +36,8 @@ export class PhoneLibrary {
   listeningCounts: Array<[string, number, number]> | null = null;
   files: LocalFiles = {};
   pairing: Pairing | null = null;
+  owner: { libraryId?: string; name: string; rendererScope?: string } | null = null;
+  switchingLibrary = false;
   detachedPairing: { pairing: Pairing; batch: SyncBatch } | null = null;
   recoveryArchives: RecoveryArchive[] = [];
   lastSync: SyncRecord | null = null;
@@ -65,7 +67,7 @@ export class PhoneLibrary {
       const ids = new Set<string>();
       for (const archive of this.recoveryArchives) {
         for (const event of archive.pendingEvents) ids.add(event.id);
-        for (const event of archive.batch.playEvents) ids.add(event.id);
+        for (const event of archive.batch?.playEvents ?? []) ids.add(event.id);
       }
       this.archivedEventIds = ids;
     }
@@ -96,7 +98,7 @@ export class PhoneLibrary {
   load() {
     this.loading ??= (async () => {
       try { this.paths = await LocaltifyNative.getPaths(); } catch { /* keep defaults outside the app */ }
-      const [remoteSongs, edits, base, playlists, settings, macFeatures, pendingEvents, listeningCounts, files, pairing, lastSync, pendingSync, likeClock, clockOffset, detachedPairing, recoveryArchives] = await Promise.all([
+      const [remoteSongs, edits, base, playlists, settings, macFeatures, pendingEvents, listeningCounts, files, pairing, lastSync, pendingSync, likeClock, clockOffset, detachedPairing, recoveryArchives, owner] = await Promise.all([
         readValue<RemoteSong[]>("remoteSongs", []),
         readValue<Record<string, Partial<Song>>>("edits", {}),
         readValue("base", this.base),
@@ -113,9 +115,10 @@ export class PhoneLibrary {
         readValue<Record<string, number>>("likeClock", {}),
         readValue<number>("clockOffset", 0),
         readValue<PhoneLibrary["detachedPairing"]>("detachedPairing", null),
-        readValue<RecoveryArchive[]>("recoveryArchives", [])
+        readValue<RecoveryArchive[]>("recoveryArchives", []),
+        readValue<PhoneLibrary["owner"]>("owner", null)
       ]);
-      Object.assign(this, { remoteSongs, edits, base, playlists, settings, macFeatures, pendingEvents, listeningCounts, files, pairing, lastSync, pendingSync, likeClock, clockOffset, detachedPairing, recoveryArchives });
+      Object.assign(this, { remoteSongs, edits, base, playlists, settings, macFeatures, pendingEvents, listeningCounts, files, pairing, lastSync, pendingSync, likeClock, clockOffset, detachedPairing, recoveryArchives, owner });
     })().catch(error => {
       // A transient IndexedDB open or read failure must not permanently
       // poison the boot promise for the lifetime of the WebView.
@@ -159,7 +162,7 @@ export class PhoneLibrary {
     }
   }
 
-  private readonly checkpointKeys = ["remoteSongs", "playlists", "listeningCounts", "base", "edits", "pendingEvents", "macFeatures", "pairing", "pendingSync"] as const;
+  private readonly checkpointKeys = ["remoteSongs", "playlists", "listeningCounts", "base", "edits", "pendingEvents", "macFeatures", "pairing", "owner", "pendingSync", "likeClock"] as const;
 
   async saveSyncCheckpoint() {
     // Until this commit succeeds, concurrent edit saves must carry the same baseline/acknowledgement with them.
@@ -167,6 +170,24 @@ export class PhoneLibrary {
     this.checkpointDirty = true;
     await this.save([...this.checkpointKeys]);
     this.checkpointDirty = false;
+  }
+
+  async replaceLibrary(pairing: Pairing, owner: NonNullable<PhoneLibrary["owner"]>) {
+    const previous = this.owner ?? this.pairing;
+    const archive = { at: Date.now(), computer: {name: previous?.name || "Previous library", url: "", libraryId: previous?.libraryId},
+      remoteSongs: this.remoteSongs, edits: this.edits, base: this.base, playlists: this.playlists, pendingEvents: this.pendingEvents };
+    // Keep paths for cleanup but invalidate file versions, even if two libraries reuse a song ID.
+    const files = Object.fromEntries(Object.entries(this.files).map(([id, row]) => [id, {...row, audio: undefined, cover: undefined}]));
+    const state = {recoveryArchives: [...this.recoveryArchives, archive], pairing, owner, files,
+      remoteSongs: [], edits: {}, base: {songs: {}, playlists: []}, playlists: [], pendingEvents: [], likeClock: {}, clockOffset: 0,
+      listeningCounts: null, lastSync: null, macFeatures: {}, settings: {...this.settings, playlistMigrationCompleted: true}};
+    await writeValues(state);
+    Object.assign(this, state);
+  }
+
+  async saveFile(id: string, entry: LocalFiles[string] | null) {
+    await writeFileEntry(id, entry);
+    if (entry) this.files[id] = entry; else delete this.files[id];
   }
 
   effectiveSettings(): Partial<Settings> {
@@ -215,7 +236,7 @@ export class PhoneLibrary {
 
   patchSong(id: string, patch: Partial<Song>) {
     const remote = this.remoteSong(id);
-    if (!remote) return null;
+    if (!remote || this.switchingLibrary) return null;
     const previous = this.edits[id] || {};
     if (Object.keys(patch).length && Object.entries(patch).every(([key, value]) =>
         Object.prototype.hasOwnProperty.call(previous, key) &&
@@ -234,7 +255,7 @@ export class PhoneLibrary {
    */
   adoptMacLike(id: string, liked: boolean, changedAt: number) {
     const remote = this.remoteSong(id);
-    if (!remote || (this.likeClock[id] || 0) > changedAt) return false;
+    if (!remote || this.switchingLibrary || (this.likeClock[id] || 0) > changedAt) return false;
     const before = this.edits[id]?.liked ?? remote.liked;
     remote.liked = liked;
     if (this.base.songs[id]) this.base.songs[id] = { ...this.base.songs[id], liked };
@@ -249,6 +270,7 @@ export class PhoneLibrary {
   }
 
   savePlaylists(playlists: SyncPlaylist[], finishMigration = false) {
+    if (this.switchingLibrary) throw new Error("Library is changing. Please retry after sync.");
     this.playlists = playlists.map(({ id, name, songIds, createdAt, rules, coverArtwork }) => {
       const cleaned = cleanSmartRules(rules);
       if (rules != null && !cleaned) throw new TypeError("Invalid smart playlist rules");
@@ -274,6 +296,7 @@ export class PhoneLibrary {
 
   recordPlayEvent(event: PlayEvent) {
     // A still-running playback session must not replay an archived event on another computer.
+    if (this.switchingLibrary) throw new Error("Library is changing; keep the listening recovery journal.");
     if (this.isArchivedEvent(event.id)) return true;
     const indices = this.pendingEventIndex();
     const index = indices.get(event.id);

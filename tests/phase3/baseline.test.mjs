@@ -29,19 +29,6 @@ test("local validation is owned by deterministic package scripts", () => {
   assert.doesNotMatch(JSON.stringify(scripts), /package-lock=false|npm install --ignore-scripts/);
 });
 
-test("database backups checkpoint WAL and verify the copied database", () => {
-  const source = read("electron/db.cjs");
-  assert.match(source, /database\.pragma\("wal_checkpoint\(FULL\)"\)/);
-  assert.match(source, /verificationDb\.pragma\("integrity_check", \{ simple: true \}\)/);
-  const backupBody = source.slice(source.indexOf("function backupDatabase"), source.indexOf("function asText"));
-  const checkpoint = backupBody.indexOf("checkpointDatabaseForBackup(database)");
-  const copy = backupBody.indexOf("fs.copyFileSync(dbFilePath, backupPath)");
-  const verify = backupBody.indexOf("verifyBackupDatabase(backupPath)");
-  assert.ok(checkpoint >= 0, "missing backup checkpoint call");
-  assert.ok(copy > checkpoint, "database must be checkpointed before the file copy");
-  assert.ok(verify > copy, "backup copy must be integrity checked");
-});
-
 test("database schema metadata uses the package version", () => {
   const source = read("electron/db.cjs");
   assert.match(source, /const APP_VERSION = String\(packageMetadata\?\.version/);

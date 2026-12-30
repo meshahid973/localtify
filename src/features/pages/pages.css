@@ -9,6 +9,7 @@
 }
 
 .collectionHero {
+  container-type: inline-size;
   position: relative;
   isolation: isolate;
   min-width: 0;
@@ -57,9 +58,10 @@
 .collectionHeroMetaDivider { padding-inline: 6px; }
 
 .collectionHeroActions { grid-area: actions; display: flex; flex-wrap: wrap; align-items: center; gap: var(--lt-space-2); }
-.collectionHeroSearch { flex: 1 1 160px; min-width: 0; max-width: 280px; margin-inline-start: auto; }
+.collectionHeroFilters { display: flex; flex: 1 1 288px; min-width: 0; max-width: 420px; margin-inline-start: auto; align-items: center; gap: var(--lt-space-2); }
+.collectionHeroSearch { flex: 1 1 140px; min-width: 0; }
 .collectionHeroSearch .pageHeaderSearch { width: 100%; min-width: 0; }
-.collectionHeroActions .collectionSort { flex: 0 1 132px; min-width: 0; max-width: 100%; }
+.collectionHeroFilters .collectionSort { flex: none; width: auto; min-width: 0; max-width: 100%; }
 .collectionPlayButton {
   min-height: var(--lt-control-height);
   display: inline-flex;
@@ -190,15 +192,16 @@
 .trackRowAdd:focus-visible { opacity: 1; }
 
 @media (max-width: 760px) {
-  .collectionHero { grid-template-columns: 100px minmax(0, 1fr); column-gap: var(--lt-space-4); padding: var(--lt-space-2) 0; }
+  .collectionHero { grid-template-columns: 100px minmax(0, 1fr); grid-template-areas: "art copy" "actions actions"; column-gap: var(--lt-space-4); align-items: center; }
   .collectionHeroCopy h1 { font-size: 26px; }
 }
 
-@media (max-width: 480px) {
-  .collectionHero { grid-template-areas: "art copy" "actions actions"; align-items: center; }
-  .collectionHeroActions { gap: var(--lt-space-2); }
-  .collectionHeroSearch { order: 1; flex-basis: 100%; max-width: none; margin-inline-start: 0; }
+@container (max-width: 334px) {
   .collectionHeroActions > .collectionPlayButton { flex-basis: 100%; justify-content: center; }
+}
+
+@media (max-width: 480px) {
+  .collectionHeroFilters { flex-basis: 100%; max-width: none; }
   .trackRowDuration { display: none; }
   .trackRow { --track-columns: var(--lt-control-height) minmax(0, 1fr) var(--lt-control-height) var(--lt-control-height); }
   .trackList.withCover .trackRow { --track-columns: 40px minmax(0, 1fr) var(--lt-control-height) var(--lt-control-height); }

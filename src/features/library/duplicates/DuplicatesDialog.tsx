@@ -4,7 +4,7 @@ import { Copy, RefreshCw, X } from "lucide-react";
 import type { Song } from "../song.types";
 import { fileNameFromPath, prettyMeta, prettyTitle } from "../../search";
 import type { DuplicateCopy, DuplicateMerge, DuplicateSet } from "./duplicates.types";
-import { buildMerges, defaultChoices, type DuplicateChoices } from "./duplicatePlan";
+import { buildMerges, defaultChoices, directRemovals, recommendedChoice, type DuplicateChoices } from "./duplicatePlan";
 import "./duplicates.css";
 
 export type DuplicatesMergeResult = { merges: DuplicateMerge[]; songs: Song[] };
@@ -23,6 +23,7 @@ function copyLabel(copy: DuplicateCopy) {
 export default function DuplicatesDialog({ songs, onClose, onMerged }: DuplicatesDialogProps) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const [sets, setSets] = useState<DuplicateSet[] | null>(null);
+  const [reviewId, setReviewId] = useState("");
   const [scanned, setScanned] = useState(0);
   const [choices, setChoices] = useState<DuplicateChoices>(new Map());
   const [moveToTrash, setMoveToTrash] = useState(false);
@@ -43,8 +44,8 @@ export default function DuplicatesDialog({ songs, onClose, onMerged }: Duplicate
     setBusy(true); setScanError("");
     void window.localitfy.findDuplicates().then((result) => {
       if (cancelled) return;
-      if (!result.ok || !result.sets) { setScanError(result.message || "Could not scan for duplicates. Please retry."); return; }
-      setSets(result.sets); setScanned(result.scanned || 0); setChoices(defaultChoices(result.sets));
+      if (!result.ok || !result.sets || !result.reviewId) { setScanError(result.message || "Could not scan for duplicates. Please retry."); return; }
+      setReviewId(result.reviewId); setSets(result.sets); setScanned(result.scanned || 0); setChoices(defaultChoices(result.sets));
     }).catch(() => { if (!cancelled) setScanError("Could not scan for duplicates. Please retry."); })
       .finally(() => { if (!cancelled) setBusy(false); });
     return () => { cancelled = true; };
@@ -62,8 +63,11 @@ export default function DuplicatesDialog({ songs, onClose, onMerged }: Duplicate
     if (!merges.length) return;
     setBusy(true); setMessage("");
     try {
-      const result = await window.localitfy.mergeDuplicates({ merges, moveToTrash });
-      if (!result.ok || !result.songs || !result.merges) { setMessage(result.message || "Could not merge duplicates. Nothing was changed."); return; }
+      const result = await window.localitfy.mergeDuplicates({ reviewId, merges, moveToTrash });
+      if (!result.ok || !result.songs || !result.merges) {
+        setMessage(result.message || "Could not merge duplicates.");
+        setSets(null); setAttempt((value) => value + 1); return;
+      }
       onMerged({ merges: result.merges, songs: result.songs });
       const trash = moveToTrash ? ` ${result.trashed} file${result.trashed === 1 ? "" : "s"} moved to the Trash${result.trashFailed ? `, ${result.trashFailed} could not be moved` : ""}${result.skippedShared ? `, ${result.skippedShared} shared file path${result.skippedShared === 1 ? "" : "s"} left untouched` : ""}.` : "";
       setMessage(`Removed ${result.removedCount} duplicate${result.removedCount === 1 ? "" : "s"}.${trash}`);
@@ -101,7 +105,7 @@ export default function DuplicatesDialog({ songs, onClose, onMerged }: Duplicate
         return <article key={set.id} className="duplicatesSet" data-skipped={!choice}>
           <header className="duplicatesSetHead">
             <label className="duplicatesInclude"><input type="checkbox" checked={Boolean(choice)}
-              onChange={(event) => choose(set.id, event.currentTarget.checked ? defaultChoices([set]).get(set.id) || null : null)} />
+              onChange={(event) => choose(set.id, event.currentTarget.checked ? recommendedChoice(set) : null)} />
               <span><strong>{title}</strong><small>{prettyMeta(first?.artist || "")}{set.kind === "album" ? ` · ${set.groups.length} tracks in ${set.copies.length} copies` : ""}</small></span></label>
           </header>
           <fieldset className="duplicatesChoices" disabled={!choice || busy}>
@@ -122,7 +126,7 @@ export default function DuplicatesDialog({ songs, onClose, onMerged }: Duplicate
               const keep = group.songs.find((song) => song.copyKey === choice) || group.songs[0];
               const song = songsById.get(keep.id);
               return <li key={group.id}><span>{prettyTitle(song?.title || "")}</span>
-                <small>keep {fileNameFromPath(song?.filePath)}{keep.copyKey !== choice && choice ? " (only in another copy)" : ""} · remove {group.songs.length - 1}
+                <small>keep {fileNameFromPath(song?.filePath)}{keep.copyKey !== choice && choice ? " (only in another copy)" : ""} · remove {directRemovals(group, keep).length}
                   {group.confidence === "metadata" ? " · matched by tags and length only" : ""}</small></li>;
             })}</ol></details>
             : set.groups[0].confidence === "metadata" ? <p className="duplicatesHint">Matched by tags and length only. Analyze these songs to confirm by sound.</p> : null}

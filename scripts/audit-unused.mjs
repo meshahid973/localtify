@@ -31,6 +31,7 @@ for (const file of allFiles) {
 }
 
 const referenceText = [...sources].filter(([file]) => !file.endsWith(".css")).map(([, body]) => body).join("\n");
+const referenceTokens = new Set(referenceText.match(/[-_A-Za-z0-9]+/g));
 const dynamicPrefixes = new Set();
 const dynamicSuffixes = new Set();
 for (const match of referenceText.matchAll(/([_A-Za-z][-_A-Za-z0-9]{2,})\$\{/g)) dynamicPrefixes.add(match[1]);
@@ -41,7 +42,7 @@ for (const match of referenceText.matchAll(/\+\s*["'\x60]([_A-Za-z][-_A-Za-z0-9]
 const knownDynamic = new Set(["is-on", "nav-home", "navIcon-home", "cover1", "cover2", "cover3", "cover4"]);
 const classReferenced = (name) =>
   knownDynamic.has(name) ||
-  referenceText.includes(name) ||
+  referenceTokens.has(name) ||
   [...dynamicPrefixes].some((prefix) => prefix.length >= 3 && name.startsWith(prefix)) ||
   [...dynamicSuffixes].some((suffix) => suffix.length >= 3 && name.endsWith(suffix));
 

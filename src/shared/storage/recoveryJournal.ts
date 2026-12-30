@@ -1,3 +1,15 @@
+const playlistKey = "localitfy.playlists.pending.v2";
+export const listeningJournalKey = "localitfy.pending-listening-events-v1";
+let libraryScope = "";
+// Set once at Android startup. An outgoing renderer keeps its old scope through pagehide.
+export function setLibraryStorageScope(scope?: string) { libraryScope = scope || ""; }
+export function libraryStorageKey(key: string) { return libraryScope ? key + ".library." + libraryScope : key; }
+export function hasUnownedRendererJournal() {
+  if (typeof window === "undefined") return false;
+  try { return [playlistKey, listeningJournalKey].some(key => window.localStorage.getItem(key) !== null); }
+  catch { return true; }
+}
+
 export type RecoveryJournalRead<T> = { value: T | null; blocked: boolean; archived: boolean };
 
 export function readRecoveryJournal<T>(storage: () => Storage, key: string, valid: (value: unknown) => value is T): RecoveryJournalRead<T> {
@@ -20,11 +32,11 @@ export function readRecoveryJournal<T>(storage: () => Storage, key: string, vali
 }
 
 export function readRecoveryArchives(storage: Storage) {
-  const keys = ["localitfy.playlists.pending.v2", "localitfy.pending-listening-events-v1"];
+  const keys = [playlistKey, listeningJournalKey];
   const entries: Record<string, string> = {};
   for (let index = 0; index < storage.length; index++) {
     const key = storage.key(index);
-    if (!key || !keys.some(prefix => key === prefix || key.startsWith(prefix + ".corrupt."))) continue;
+    if (!key || !keys.some(prefix => key === prefix || key.startsWith(prefix + ".corrupt.") || key.startsWith(prefix + ".library."))) continue;
     const value = storage.getItem(key);
     if (value !== null) entries[key] = value;
   }

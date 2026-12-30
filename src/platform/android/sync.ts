@@ -1,3 +1,4 @@
+import { hasUnownedRendererJournal } from "../../shared/storage/recoveryJournal";
 import type { Settings } from "../../features/settings/settings.types";
 import { computerName, setPairedComputerPlatform } from "../../app/platform";
 import { cleanSmartRules } from "../../features/playlists/smartPlaylist";
@@ -5,7 +6,7 @@ import { LocaltifyNative } from "./native";
 import { fileKey, phoneLibrary, type RemoteSong } from "./library";
 import { fromMacOrKept, markMacReachable } from "./macFeatures";
 import { EDITABLE_SONG_FIELDS, phonePlaylistChanges, phoneSongChanges, type SyncPlaylist, type SyncSongFields } from "./syncMerge";
-import { eventVersion, rebasePlaylists, rebaseSongEdits, type SyncBatch } from "./syncExchange";
+import { boundedBatch, changesBody, fitsWireLimit, eventVersion, rebasePlaylists, rebaseSongEdits, remapPlaylists, type SyncBatch } from "./syncExchange";
 
 export const SYNC_PORT = 47836;
 const STALE_PLAY_MS = 6 * 60 * 60 * 1000;
@@ -19,7 +20,7 @@ export type SyncProgress = {
   bytesTotal: number;
 };
 
-type Snapshot = { protocol: number; platform?: string; serverTime: number; features?: Partial<Settings>; songs: RemoteSong[]; playlists: SyncPlaylist[]; smartPlaylists?: number; listeningCounts?: Array<[string, number, number]> | null };
+type Snapshot = { protocol: number; libraryId?: string; songRedirects?: Array<[string,string]>; platform?: string; serverTime: number; features?: Partial<Settings>; songs: RemoteSong[]; playlists: SyncPlaylist[]; smartPlaylists?: number; listeningCounts?: Array<[string, number, number]> | null };
 
 const listeners = new Set<(progress: SyncProgress) => void>();
 let progress: SyncProgress = { phase: "idle", message: "", done: 0, total: 0, bytesDone: 0, bytesTotal: 0 };
@@ -68,6 +69,7 @@ export function normalizeMacAddress(input: string) {
 }
 
 class PlaylistSyncConflict extends Error {}
+class DifferentLibrary extends Error {}
 
 async function call<T>(path: string, options: { method?: string; body?: unknown; token?: string; base?: string } = {}): Promise<T> {
   const base = options.base || phoneLibrary.pairing?.url;
@@ -82,18 +84,20 @@ async function call<T>(path: string, options: { method?: string; body?: unknown;
       body: options.body === undefined ? undefined : JSON.stringify(options.body),
       timeoutMs: 60000
     });
-  } catch {
+  } catch (error) {
+    if ((error as {code?: string})?.code === "RESPONSE_TOO_LARGE") throw new Error("Desktop response is too large to sync safely. Your cached library and edits are unchanged.");
     throw new Error(`Could not reach your ${computerName()}. Check that both are on the same Wi-Fi and Phone sync is on in localtify there`);
   }
   let parsed: unknown = {};
   try { parsed = response.body ? JSON.parse(response.body) : {}; } catch { /* non-JSON error page */ }
   const code = (parsed as {code?: string})?.code;
+  if (response.status === 409 && code === "DIFFERENT_LIBRARY") throw new DifferentLibrary("This is a different desktop library.");
   if ((response.status === 409 && code === "PLAYLIST_CONFLICT") || (response.status === 426 && code === "SMART_PLAYLIST_UPGRADE")) throw new PlaylistSyncConflict();
   if (response.status < 200 || response.status >= 300) throw new Error((parsed as { error?: string })?.error || `Your ${computerName()} answered with error ${response.status}`);
   return parsed as T;
 }
 
-export async function pairWithMac(address: string, code: string) {
+export async function pairWithMac(address: string, code: string, confirmSwitch?: () => boolean) {
   if (running || changingPairing) throw new Error("Wait for the current sync or pairing before changing pairing");
   if (phoneLibrary.detachedPairing) throw new Error("Restore the saved pairing before pairing another computer; an unacknowledged batch is retained.");
   if (phoneLibrary.pendingSync) throw new Error(`Finish the pending sync with your paired ${computerName()} before changing pairing`);
@@ -103,12 +107,41 @@ export async function pairWithMac(address: string, code: string) {
   try {
     const hello = await call<{ app?: string; name?: string; platform?: string }>("/v1/hello", { base, token: "" });
     if (hello.app !== "localtify") throw new Error("That address is not running localtify");
-    const result = await call<{ token: string; name: string }>("/v1/pair", { base, token: "", method: "POST", body: { code: code.trim(), deviceName: phoneLibrary.paths.deviceName } });
+    const owner = phoneLibrary.owner ?? phoneLibrary.pairing;
+    const existing = owner || phoneLibrary.remoteSongs.length || phoneLibrary.pendingEvents.length || phoneLibrary.playlists.length || Object.keys(phoneLibrary.base.songs).length || phoneLibrary.base.playlists.length || hasUnownedRendererJournal();
+    let destinationId: string | undefined, confirmedSwitch = false;
+    const needsUpdate = "Update the desktop app before pairing. Your phone library has been kept.";
+    if (existing) {
+      // Prove the destination with its pairing code without revealing the previous library ID.
+      const info = await call<{libraryId?: string}>("/v1/pair", {base, token: "", method: "POST", body: {code: code.trim(), inspectLibrary: true}});
+      if (!info.libraryId) throw new Error(needsUpdate);
+      destinationId = info.libraryId;
+      if (destinationId !== owner?.libraryId) {
+        if (!confirmSwitch?.()) throw new DifferentLibrary("This is a different desktop library.");
+        confirmedSwitch = true;
+      }
+    }
+    const result = await call<{token: string; name: string; libraryId?: string}>("/v1/pair", {base, token: "", method: "POST",
+      body: {code: code.trim(), deviceName: phoneLibrary.paths.deviceName, expectedLibraryId: destinationId}});
+    if (!result.libraryId) throw new Error(needsUpdate);
+    if (destinationId && result.libraryId !== destinationId) throw new Error("The desktop library changed during pairing. Try again.");
     if (typeof result.token !== "string" || !result.token) throw new Error("The computer returned an invalid pairing token");
-    const previous = phoneLibrary.pairing;
-    phoneLibrary.pairing = { url: base, token: result.token, name: result.name || hello.name || "computer", platform: hello.platform };
-    try { await phoneLibrary.save(["pairing"]); }
-    catch (error) { phoneLibrary.pairing = previous; throw error; }
+    const pairing = { url: base, token: result.token, name: result.name || hello.name || "computer", platform: hello.platform, libraryId: result.libraryId };
+    const nextOwner = {name: pairing.name, libraryId: result.libraryId, rendererScope: confirmedSwitch ? `${result.libraryId}.${Date.now()}.${Math.random().toString(36).slice(2)}` : phoneLibrary.owner?.rendererScope};
+    if (confirmedSwitch) {
+      phoneLibrary.switchingLibrary = true;
+      try {
+        await phoneLibrary.flushWrites(true);
+        await phoneLibrary.replaceLibrary(pairing, nextOwner);
+      } catch (error) { phoneLibrary.switchingLibrary = false; throw error; }
+      // The current renderer and player still belong to the old library. Reload before starting live or batch sync.
+      return true;
+    }
+    const previous = phoneLibrary.pairing, previousOwner = phoneLibrary.owner;
+    phoneLibrary.pairing = pairing;
+    phoneLibrary.owner = nextOwner;
+    try { await phoneLibrary.save(["pairing", "owner"]); }
+    catch (error) { phoneLibrary.pairing = previous; phoneLibrary.owner = previousOwner; throw error; }
     setPairedComputerPlatform(hello.platform);
   } finally { changingPairing = false; }
 }
@@ -146,7 +179,8 @@ export async function restorePausedPairing(address?: string) {
   try {
     await phoneLibrary.flushWrites(true);
     // Verify the original credential before restoring its exact receipt sequence.
-    await call<Snapshot>("/v1/snapshot", {base: url, token: saved.pairing.token});
+    const snapshot = await call<Snapshot>("/v1/snapshot", {base: url, token: saved.pairing.token});
+    if (saved.pairing.libraryId && snapshot.libraryId !== saved.pairing.libraryId) throw new Error("Not the saved desktop library. Pending changes were kept.");
     phoneLibrary.pairing = {...saved.pairing, url};
     phoneLibrary.pendingSync = saved.batch;
     phoneLibrary.detachedPairing = null;
@@ -210,6 +244,11 @@ function adoptComputerPlatform(platform: string | undefined) {
 }
 
 function requireCurrentProtocol(snapshot: Snapshot) {
+  if (phoneLibrary.owner?.libraryId && snapshot.libraryId !== phoneLibrary.owner.libraryId) throw new Error("Desktop library identity changed. Unpair and choose the library again. Phone changes were kept.");
+  if (snapshot.libraryId && !phoneLibrary.owner?.libraryId && phoneLibrary.pairing) {
+    phoneLibrary.owner = {libraryId: snapshot.libraryId, name: phoneLibrary.pairing.name};
+    phoneLibrary.pairing = {...phoneLibrary.pairing, libraryId: snapshot.libraryId};
+  }
   if (snapshot.protocol !== 2) throw new Error(`Update and restart localtify on your ${computerName()} before syncing with this Android version`);
   if (!Array.isArray(snapshot.playlists) || snapshot.playlists.some(item => item.rules != null && !cleanSmartRules(item.rules))) throw new Error("Invalid playlist snapshot; local data kept");
   const pending = phoneLibrary.pendingSync;
@@ -217,11 +256,27 @@ function requireCurrentProtocol(snapshot: Snapshot) {
   if (snapshot.smartPlaylists !== 1 && hasSmart) throw new Error("Update the computer before syncing smart playlists. Local changes were kept.");
 }
 
-async function adoptSnapshot(after: Snapshot, sent: Pick<SyncBatch, "sentSongs" | "sentPlaylists" | "playEvents">, sequence?: number) {
-  const songs = rebaseSongEdits(sent.sentSongs, phoneLibrary.phoneSongFields(), after.songs, phoneLibrary.edits);
-  const playlists = rebasePlaylists(sent.sentPlaylists, phoneLibrary.playlists, after.playlists);
+function snapshotRedirects(snapshot: Snapshot) {
+  const ids = new Set(snapshot.songs.map(song => song.id));
+  const redirects = new Map<string,string>();
+  for (const row of snapshot.songRedirects ?? []) {
+    if (!Array.isArray(row) || row.length !== 2 || typeof row[0] !== "string" || typeof row[1] !== "string" ||
+      ids.has(row[0]) || !ids.has(row[1]) || redirects.has(row[0])) throw new Error("Invalid desktop song redirect; local edits were kept.");
+    redirects.set(row[0], row[1]);
+  }
+  return redirects;
+}
+
+async function adoptSnapshot(after: Snapshot, sent: Pick<SyncBatch, "sentSongs" | "sentPlaylists" | "playEvents">, sequence?: number, activeVersions?: Set<string>) {
+  const redirects = snapshotRedirects(after);
+  const songs = rebaseSongEdits(sent.sentSongs, phoneLibrary.phoneSongFields(), after.songs, phoneLibrary.edits, redirects, phoneLibrary.likeClock);
+  const playlists = rebasePlaylists(remapPlaylists(sent.sentPlaylists, redirects), remapPlaylists(phoneLibrary.playlists, redirects), after.playlists);
+  for (const [from, to] of redirects) if (phoneLibrary.likeClock[from]) {
+    phoneLibrary.likeClock[to] = Math.max(phoneLibrary.likeClock[from], phoneLibrary.likeClock[to] || 0);
+    delete phoneLibrary.likeClock[from];
+  }
   const versions = new Set(sent.playEvents.map(eventVersion));
-  const laterEvents = phoneLibrary.pendingEvents.some((event) => !versions.has(eventVersion(event)));
+  const laterEvents = phoneLibrary.pendingEvents.some((event) => !versions.has(eventVersion(event)) && !activeVersions?.has(eventVersion(event)));
   const removable = new Set(sent.playEvents.filter((event) => event.outcome !== "active" || event.updatedAt < Date.now() - STALE_PLAY_MS).map(eventVersion));
   phoneLibrary.pendingEvents = phoneLibrary.pendingEvents.filter((event) => !removable.has(eventVersion(event)));
   phoneLibrary.edits = songs.edits;
@@ -240,7 +295,8 @@ async function adoptSnapshot(after: Snapshot, sent: Pick<SyncBatch, "sentSongs" 
 }
 
 async function exchangeEdits() {
-  for (let round = 0; round < 3; round += 1) {
+  const acknowledgedActive = new Set<string>();
+  for (let retry = 0, round = 0; retry < 3 && round < 128; round += 1) {
     report({ phase: "connecting", message: `Connecting to ${phoneLibrary.pairing?.name || `your ${computerName()}`}…` });
     const before = await call<Snapshot>("/v1/snapshot");
     requireCurrentProtocol(before);
@@ -248,30 +304,34 @@ async function exchangeEdits() {
     let batch = phoneLibrary.pendingSync;
     if (!batch) {
       const sentSongs = phoneLibrary.phoneSongFields().map(baseFields);
-      const sentPlaylists = structuredClone(phoneLibrary.playlists);
+      const redirects = snapshotRedirects(before);
+      const basePlaylists = remapPlaylists(phoneLibrary.base.playlists, redirects);
+      const sentPlaylists = structuredClone(remapPlaylists(phoneLibrary.playlists, redirects));
       const songs = phoneSongChanges(new Map(Object.entries(phoneLibrary.base.songs)), sentSongs);
       // When each like was tapped, so a newer change on the Mac isn't undone by an older one from here.
       for (const [id, change] of Object.entries(songs)) if (change.liked !== undefined && phoneLibrary.likeClock[id]) change.likedAt = phoneLibrary.likeClock[id];
-      const playlists = phonePlaylistChanges(phoneLibrary.base.playlists, before.playlists, sentPlaylists);
+      const playlists = phonePlaylistChanges(basePlaylists, before.playlists, sentPlaylists);
       const byId = new Map(before.playlists.map(item => [item.id, item]));
       const playlistExpected: [string, SyncPlaylist | null][] = [...new Set([...playlists.put.map(item => item.id), ...playlists.delete])].map(id => [id, byId.get(id) ?? null]);
       // Copy exact event versions, including active plays. Never acknowledge a later version that was not sent.
-      const playEvents = structuredClone(phoneLibrary.pendingEvents.slice(0, 20000));
+      const playEvents = structuredClone(phoneLibrary.pendingEvents.filter(event => !acknowledgedActive.has(eventVersion(event))).slice(0, 20001));
       if (!Object.keys(songs).length && !playlists.put.length && !playlists.delete.length && !playEvents.length) {
-        if (await adoptSnapshot(before, { sentSongs, sentPlaylists, playEvents })) continue;
+        if (await adoptSnapshot(before, { sentSongs, sentPlaylists, playEvents }, undefined, acknowledgedActive)) { retry++; continue; }
         return;
       }
-      batch = { sequence: (phoneLibrary.pairing?.sequence || 0) + 1, pairingToken: phoneLibrary.pairing?.token || "", songs, playlists, playEvents, sentSongs, sentPlaylists, playlistExpected, ...(before.smartPlaylists === 1 ? {smartPlaylists: 1 as const} : {}) };
+      batch = boundedBatch({ sequence: (phoneLibrary.pairing?.sequence || 0) + 1, pairingToken: phoneLibrary.pairing?.token || "", songs, playlists, playEvents, sentSongs, sentPlaylists, playlistExpected, ...(before.smartPlaylists === 1 ? {smartPlaylists: 1 as const} : {}) }, {...phoneLibrary.base, playlists: basePlaylists});
       phoneLibrary.pendingSync = batch;
     }
     if (batch.pairingToken !== phoneLibrary.pairing?.token) throw new Error("This pending sync belongs to another pairing");
     // Also persist on retry, in case the previous attempt failed before its outbox reached disk.
     await phoneLibrary.save(["pendingSync", "edits", "playlists", "pendingEvents", "remoteSongs", "base"]);
     report({ phase: "merging", message: "Merging changes…" });
-    const { sequence, songs, playlists, playEvents } = batch;
+    const {sequence} = batch;
+    const body = changesBody(batch);
+    if (!fitsWireLimit(body)) throw new Error("This pending sync was saved by an older app and exceeds the desktop request limit. Pause the pairing and archive its pending changes for recovery.");
     let receipt: {sequence: number};
     try {
-      receipt = await call<{ sequence: number }>("/v1/changes", { method: "POST", body: { sequence, songs, playlists, playEvents, ...(batch.smartPlaylists === 1 ? {smartPlaylists: 1} : {}), ...(batch.playlistExpected !== undefined ? {playlistExpected: batch.playlistExpected} : {}) } });
+      receipt = await call<{ sequence: number }>("/v1/changes", { method: "POST", body });
     } catch (error) {
       // Only this explicit rejection proves that the receipt and all edits were rolled back.
       // A network failure must replay the original immutable batch.
@@ -279,12 +339,14 @@ async function exchangeEdits() {
       phoneLibrary.pendingSync = null;
       try { await phoneLibrary.save(["pendingSync"]); }
       catch (failure) { phoneLibrary.pendingSync = batch; throw failure; }
-      continue;
+      retry++; continue;
     }
     if (receipt.sequence !== sequence) throw new Error(`Your ${computerName()} did not acknowledge this sync batch. Update and restart localtify there`);
     const after = await call<Snapshot>("/v1/snapshot");
     requireCurrentProtocol(after);
-    if (!await adoptSnapshot(after, batch, sequence)) return;
+    for (const event of batch.playEvents) if (event.outcome === "active") acknowledgedActive.add(eventVersion(event));
+    if (!await adoptSnapshot(after, batch, sequence, acknowledgedActive)) return;
+    if (!batch.continuation) retry++;
   }
   throw new Error("More changes are waiting. Sync again to continue");
 }
@@ -295,7 +357,7 @@ async function syncFiles() {
   const songs = phoneLibrary.remoteSongs;
   // Covers follow the Mac's: a new or changed cover is copied, one the Mac no longer has is removed.
   const wanted = songs.filter((song) => phoneLibrary.files[song.id]?.audio !== fileKey(song.file) ||
-    (song.cover ? phoneLibrary.files[song.id]?.cover !== fileKey(song.cover) : Boolean(phoneLibrary.files[song.id]?.cover)));
+    (song.cover ? phoneLibrary.files[song.id]?.cover !== fileKey(song.cover) : Boolean(phoneLibrary.files[song.id]?.coverExt)));
   if (!wanted.length) {
     report({ done: 0, total: 0, bytesDone: 0, bytesTotal: 0 });
     return 0;
@@ -340,10 +402,8 @@ async function syncFiles() {
       const oldAudioExt = local.audioExt;
       Object.assign(local, { audio: fileKey(song.file), audioExt: song.file.ext });
       bytesDone += song.file.size;
-      phoneLibrary.files[song.id] = { ...local }; // Do not retransfer audio if the cover fails.
-      // Persist the new path before deleting the previously referenced file.
-      if ((oldAudioExt && oldAudioExt !== song.file.ext) || (song.cover && local.cover !== fileKey(song.cover))) await phoneLibrary.save(["files"]);
-      if (oldAudioExt && oldAudioExt !== song.file.ext) await LocaltifyNative.deleteFile({ path: phoneLibrary.audioPath(song.id, oldAudioExt) }).catch(() => undefined);
+      if (oldAudioExt && oldAudioExt !== song.file.ext) local.retired = [...new Set([...(local.retired ?? []), phoneLibrary.audioPath(song.id, oldAudioExt)])];
+      await phoneLibrary.saveFile(song.id, { ...local });
     }
     if (song.cover && local.cover !== fileKey(song.cover)) {
       const coverId = `${song.id}:cover`;
@@ -354,36 +414,23 @@ async function syncFiles() {
       bytesDone += song.cover.size;
       const oldCoverExt = local.coverExt;
       Object.assign(local, { cover: fileKey(song.cover), coverExt: song.cover.ext });
-      if (oldCoverExt && oldCoverExt !== song.cover.ext) {
-        phoneLibrary.files[song.id] = { ...local };
-        await phoneLibrary.save(["files"]);
-        await LocaltifyNative.deleteFile({ path: phoneLibrary.coverPath(song.id, oldCoverExt) }).catch(() => undefined);
-      }
-    } else if (!song.cover && local.cover) {
-      const oldCoverExt = local.coverExt;
+      if (oldCoverExt && oldCoverExt !== song.cover.ext) local.retired = [...new Set([...(local.retired ?? []), phoneLibrary.coverPath(song.id, oldCoverExt)])];
+      await phoneLibrary.saveFile(song.id, local);
+    } else if (!song.cover && local.coverExt) {
+      local.retired = [...new Set([...(local.retired ?? []), phoneLibrary.coverPath(song.id, local.coverExt)])];
       delete local.cover;
       delete local.coverExt;
-      phoneLibrary.files[song.id] = { ...local };
-      await phoneLibrary.save(["files"]);
-      if (oldCoverExt) await LocaltifyNative.deleteFile({ path: phoneLibrary.coverPath(song.id, oldCoverExt) }).catch(() => undefined);
+      await phoneLibrary.saveFile(song.id, local);
     }
-    phoneLibrary.files[song.id] = local;
     done += 1;
     lastByteReport = performance.now();
     if (done === wanted.length || lastByteReport - lastTrackReport >= 200) {
       lastTrackReport = lastByteReport;
       report({ phase: "downloading", message: `Copied ${song.title || "song"}`, done, total: wanted.length, bytesDone: totalReceived() });
     }
-    // Save as we go so an interrupted first sync resumes where it stopped.
-    if (done % 10 === 0 || done === wanted.length) {
-      await phoneLibrary.save(["files"]);
-      const now = performance.now();
-      // Durability remains every 10 tracks, but a large library is reshaped
-      // at most once per second during copying, plus the final checkpoint.
-      if (done === wanted.length || now - lastLibraryNotice >= 1000) {
-        lastLibraryNotice = now;
-        onLibraryChanged();
-      }
+    if (done === wanted.length || lastByteReport - lastLibraryNotice >= 1000) {
+      lastLibraryNotice = lastByteReport;
+      onLibraryChanged();
     }
   };
 
@@ -405,7 +452,6 @@ async function syncFiles() {
     await Promise.all(Array.from({ length: Math.min(PARALLEL_DOWNLOADS, wanted.length) }, worker));
     if (failed) {
       // Keep what the other workers finished, then report the first failure.
-      await phoneLibrary.save(["files"]).catch(() => undefined);
       onLibraryChanged();
       throw failed;
     }
@@ -420,20 +466,28 @@ async function removeDeletedSongs() {
   const keep = new Set(phoneLibrary.remoteSongs.map((song) => song.id));
   let removed = 0;
   for (const [id, local] of Object.entries(phoneLibrary.files)) {
-    if (keep.has(id)) continue;
-    report({ phase: "cleaning", message: `Removing songs deleted on your ${computerName()}…` });
-    if (local.audioExt) await LocaltifyNative.deleteFile({ path: phoneLibrary.audioPath(id, local.audioExt) }).catch(() => undefined);
-    if (local.coverExt) await LocaltifyNative.deleteFile({ path: phoneLibrary.coverPath(id, local.coverExt) }).catch(() => undefined);
-    delete phoneLibrary.files[id];
-    removed += 1;
+    const active = [local.audioExt && phoneLibrary.audioPath(id, local.audioExt), local.coverExt && phoneLibrary.coverPath(id, local.coverExt)].filter((p): p is string => !!p);
+    const wanted = keep.has(id);
+    const retired = new Set(local.retired ?? []);
+    if (wanted && !retired.size) continue;
+    if (wanted) for (const path of active) retired.delete(path); // A formerly retired extension may be active again.
+    else for (const path of active) retired.add(path);
+    report({ phase: "cleaning", message: "Cleaning old phone files…" });
+    for (const path of retired) {
+      const result = await LocaltifyNative.deleteFile({path});
+      if (!result.deleted) throw new Error("Could not remove an old phone file. Sync again to retry cleanup.");
+    }
+    if (wanted) {
+      const {retired: _retired, ...entry} = local;
+      await phoneLibrary.saveFile(id, entry);
+    } else { await phoneLibrary.saveFile(id, null); removed++; }
   }
-  if (removed) await phoneLibrary.save(["files"]);
   return removed;
 }
 
 export function syncNow() {
   // Automatic foreground/reconnect sync must not use a pairing being replaced.
-  if (changingPairing) return Promise.resolve();
+  if (changingPairing || phoneLibrary.switchingLibrary) return Promise.resolve();
   running ??= (async () => {
     await LocaltifyNative.setSyncActive({ active: true }).catch(() => undefined);
     try {

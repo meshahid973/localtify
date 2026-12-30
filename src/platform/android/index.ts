@@ -1,3 +1,4 @@
+import { setLibraryStorageScope } from "../../shared/storage/recoveryJournal";
 import { setPairedComputerPlatform } from "../../app/platform";
 import { markOnboardingSeenForThisRelease } from "../../features/onboarding/onboardingRelease";
 import { APP_VERSION, WHATS_NEW_SEEN_KEY } from "../../features/updates/update.constants";
@@ -14,19 +15,22 @@ const AUTO_SYNC_AFTER_MS = 10 * 60 * 1000;
 /** Runs before the app renders: the shared renderer then talks to this bridge instead of Electron's preload. */
 export async function installAndroidBridge() {
   await phoneLibrary.load();
+  setLibraryStorageScope(phoneLibrary.owner?.rendererScope);
   setPairedComputerPlatform(phoneLibrary.pairing?.platform);
   window.localitfy = createAndroidBridge();
-  installMediaSessionBridge(phoneLibrary.paths.files, phoneLibrary.paths.mediaPrefix);
+  try { installMediaSessionBridge(phoneLibrary.paths.files, phoneLibrary.paths.mediaPrefix); } catch { /* Some WebViews lack media controls. */ }
   document.documentElement.classList.add("platformAndroid");
   installSystemBarTheme();
   // The welcome tour and release notes describe the Mac app; the phone starts from Settings → Library → Sync.
-  markOnboardingSeenForThisRelease();
-  window.localStorage.setItem(WHATS_NEW_SEEN_KEY, APP_VERSION);
+  try {
+    markOnboardingSeenForThisRelease();
+    window.localStorage.setItem(WHATS_NEW_SEEN_KEY, APP_VERSION);
+  } catch { /* Preferences are optional; IndexedDB holds the library. */ }
 
   // The app reads its settings once at start, so pick up Mac feature switches (lyrics, analysis) by reloading,
   // but never in the middle of a song.
   setFeaturesChangedHandler(() => {
-    if (navigator.mediaSession.playbackState !== "playing") window.location.reload();
+    if (navigator.mediaSession?.playbackState !== "playing") window.location.reload();
   });
 
   // Sync on launch and whenever the app comes back after a while, if a Mac is paired.
