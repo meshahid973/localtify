@@ -280,6 +280,30 @@ test("phone transfer progress coalesces native bursts and still reports the exac
   } finally { await f.close(); }
 });
 
+test("pairing to an older desktop stops before it consumes a code or creates a device", async () => {
+  const f = await syncFixture();
+  try {
+    const priorToken = f.phone.pairing.token;
+    f.phone.patchSong("a", { liked: true });
+    const code = f.server.newPairingCode().code;
+    const devices = f.server.devices.length;
+    const urls = [];
+    f.hooks.beforeRequest = request => { urls.push(new URL(request.url).pathname); };
+    f.hooks.afterResponse = (request, result) => {
+      if (!request.url.endsWith("/v1/hello")) return;
+      const legacyHello = JSON.parse(result.body);
+      delete legacyHello.supportsIdentityPairing;
+      result.body = JSON.stringify(legacyHello);
+    };
+    await assert.rejects(f.sync.pairWithMac(f.url, code), /Update the desktop app/);
+    assert.deepEqual(urls, ["/v1/hello"]);
+    assert.equal(f.server.pairing.code, code);
+    assert.equal(f.server.devices.length, devices);
+    assert.equal(f.phone.pairing.token, priorToken);
+    assert.equal(f.phone.songs()[0].liked, true);
+  } finally { await f.close(); }
+});
+
 test("pairing excludes automatic sync and concurrent unpairing until persisted", async () => {
   const f = await syncFixture();
   try {

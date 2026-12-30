@@ -28,6 +28,24 @@ function removableFiles(songs, removedIds) {
   return { files, skippedShared };
 }
 
+// A retained symlink or junction can change targets without changing a song row.
+async function hasRetainedAlias(paths, candidate, candidateStat) {
+  let canonical;
+  async function sharesFile(name) {
+    let stat;
+    try { stat = await fs.promises.stat(name, { bigint: true }); }
+    catch (error) { return error.code !== "ENOENT" && error.code !== "ENOTDIR"; }
+    if (candidateStat.ino && stat.ino) return candidateStat.dev === stat.dev && candidateStat.ino === stat.ino;
+    canonical ??= fs.promises.realpath(candidate).then(fileKey);
+    const [target, source] = await Promise.all([fs.promises.realpath(name), canonical]);
+    return fileKey(target) === source;
+  }
+  for (let i = 0; i < paths.length; i += 32) {
+    if ((await Promise.all(paths.slice(i, i + 32).map(sharesFile))).some(Boolean)) return true;
+  }
+  return false;
+}
+
 function runScan(data) {
   return new Promise((resolve, reject) => {
     const worker = new Worker(path.join(__dirname, "../library-duplicates-worker.cjs"), { workerData: data });
@@ -104,25 +122,29 @@ function registerDuplicateIpc(router, deps) {
           const file = review.reviewed.get(id);
           expected.set(file.path, { file, keep: review.reviewed.get(keepId) });
         }
-        let checkedRevision, currentPaths = new Set(), newPaths = false;
+        let retainedCache;
+        function retainedPaths() {
+          const revision = getSongsRevision?.();
+          if (revision !== undefined && retainedCache?.revision === revision) return retainedCache;
+          const names = new Set(getSongs().map(song => song.filePath).filter(Boolean));
+          const paths = [...names];
+          return retainedCache = { revision, names, paths, keys: new Set(paths.map(fileKey)),
+            newPaths: paths.some(name => !review.scannedPaths.has(name)) };
+        }
         for (const path of trashCandidates) {
           const { file, keep } = expected.get(path);
           if (file.shared) { skippedShared++; continue; }
           try {
             const [removedNow, keptNow] = await Promise.all([file.path, keep.path].map((name) => fs.promises.stat(name, { bigint: true })));
             if (fileStamp(removedNow) !== file.stamp || fileStamp(keptNow) !== keep.stamp) throw stale();
-            // An import or relink may have completed after the review and while the file stats awaited.
+            const retained = retainedPaths();
+            if (retained.newPaths || retained.keys.has(fileKey(path)) ||
+                await hasRetainedAlias(retained.paths, path, removedNow)) { skippedShared++; continue; }
             const moved = await withTrashReservation(path, fileName => shell.trashItem(fileName), () => {
-              const revision = getSongsRevision?.();
-              if (revision === undefined || revision !== checkedRevision) {
-                const current = getSongs();
-                newPaths = current.some(song => !review.scannedPaths.has(song.filePath));
-                currentPaths = new Set(current.filter(song=>song.filePath).map(song=>fileKey(song.filePath)));
-                checkedRevision = revision;
-              }
-              if (newPaths || review.unavailablePaths.some(name => fs.existsSync(name))) return false;
-              return !currentPaths.has(fileKey(path)) &&
-                fileStamp(fs.statSync(file.path,{bigint:true})) === file.stamp && fileStamp(fs.statSync(keep.path,{bigint:true})) === keep.stamp;
+              const current = retainedPaths();
+              if (current !== retained && current.paths.some(name => !retained.names.has(name))) return false;
+              if (review.unavailablePaths.some(name => fs.existsSync(name))) return false;
+              return fileStamp(fs.statSync(file.path,{bigint:true})) === file.stamp && fileStamp(fs.statSync(keep.path,{bigint:true})) === keep.stamp;
             });
             if (moved) trashed += 1; else skippedShared++;
           } catch { trashFailed += 1; }

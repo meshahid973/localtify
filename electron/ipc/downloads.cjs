@@ -125,7 +125,7 @@ function registerDownloadsIpc(ipcRouter, { dialog, shell, getWindow, getDownload
         const committedByPath = new Map(songs.map(song => [filePathKey(song.filePath), song]));
         for (const {item, track} of successfulDownloads) {
           const existing = committedByPath.get(filePathKey(item.filePath));
-          if (!existing) continue;
+          if (!existing || existing.fileExists === false) continue;
           const spotifyTrackId = String(item.spotifyTrackId || track?.spotifyTrackId || track?.id || "").trim();
           importedSongIds.push(existing.id);
           spotifyImportMap.push({spotifyTrackId, songId:existing.id, filePath:item.filePath});
@@ -139,11 +139,11 @@ function registerDownloadsIpc(ipcRouter, { dialog, shell, getWindow, getDownload
       });
       const missing = new Set();
       if (autoAdd) finalDownloads.forEach((item, index) => {
-        if (eligible.has(result.downloads[index]) && !item.importedToLibrary) missing.add(index);
+        if (item.ok && item.matchOk !== false && !item.importedToLibrary) missing.add(index);
       });
       finalizeDownloadImport(event, finalDownloads.filter((_, index) => !missing.has(index)), songs);
       if (missing.size) {
-        const failures = finalizeDownloadImport(event, [...missing].map(index => finalDownloads[index]), songs, "Library import did not commit");
+        const failures = finalizeDownloadImport(event, [...missing].map(index => finalDownloads[index]), [], "Library import did not commit");
         [...missing].forEach((index, i) => {finalDownloads[index] = failures[i];});
       }
       return { ...result, downloads: finalDownloads, changedCount, songs, autoAdd, downloadFolder, importedFilePaths: Array.from(new Set(importedFilePaths.filter(Boolean))), spotifyImportedSongIds: Array.from(new Set(importedSongIds.filter(Boolean))), spotifyImportMap, spotifySourceName: payload?.sourceName || options?.sourceName || "", spotifySourceType: payload?.sourceType || options?.sourceType || "" };

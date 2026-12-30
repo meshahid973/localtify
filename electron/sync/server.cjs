@@ -349,7 +349,7 @@ function createSyncServer({ repositories, coverPath, statePath, serverName = "co
     const route = url.pathname;
 
     if (request.method === "GET" && route === "/v1/hello") {
-      return send(response, 200, { app: "localtify", protocol: PROTOCOL, live: LIVE_VERSION, name: serverName, platform, version: appVersion, paired: Boolean(deviceForRequest(request)) });
+      return send(response, 200, { app: "localtify", protocol: PROTOCOL, live: LIVE_VERSION, supportsIdentityPairing: true, name: serverName, platform, version: appVersion, paired: Boolean(deviceForRequest(request)) });
     }
     if (request.method === "POST" && route === "/v1/pair") {
       const body = await readJson(request);

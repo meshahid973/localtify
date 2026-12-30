@@ -245,17 +245,24 @@ type AlbumIdentity = {
 
 function visitAlbumIdentities(inputSongs: readonly Song[], visit: (song: Song, identity: AlbumIdentity) => void) {
   const folders = new Map<string, AlbumFolderStats>();
+  const taggedReleaseYears = new Map<string, string | null>();
+  const releaseKey = (title: string, artist: string) => JSON.stringify([exactAlbumPart(title), exactAlbumPart(artist)]);
 
   for (const song of inputSongs) {
     if (!isPlayableSong(song) || !isUsefulAlbumName(song.album)) continue;
+    const tag = explicitAlbumArtist(song);
+    const year = getAlbumYear(song);
+    if (tag && year && exactAlbumPart(tag) !== "various artists") {
+      const key = releaseKey(song.album, tag);
+      const prior = taggedReleaseYears.get(key);
+      taggedReleaseYears.set(key, prior === undefined || prior === year ? year : null);
+    }
     const directory = songAlbumDirectory(song);
     if (!directory) continue;
     const group = albumFolderKey(song.album, directory);
     let stats = folders.get(group);
     if (!stats) { stats = { tracks: 0, leads: new Map(), credits: new Map(), tagged: new Map(), taggedSlots: new Set(), years: new Set() }; folders.set(group, stats); }
-    const year = getAlbumYear(song);
     if (year) stats.years.add(year);
-    const tag = explicitAlbumArtist(song);
     if (tag) {
       stats.tagged.set(exactAlbumPart(tag), tag);
       const track = albumTrackNumber(song);
@@ -283,7 +290,11 @@ function visitAlbumIdentities(inputSongs: readonly Song[], visit: (song: Song, i
     const folderArtist = !tagged && !anchor && directory ? folderArtists.get(folderKey) : undefined;
     const albumArtist = tagged || anchor || (folderArtist === null ? "Various Artists" : folderArtist || getAlbumArtist(song));
     const compilation = folderArtist === null || exactAlbumPart(albumArtist) === "various artists";
-    const distinctYear = stats && stats.years.size > 1 ? "__edition_" + (getAlbumYear(song) || "unknown") : "";
+    const conflictingYears = (stats?.years.size ?? 0) > 1 ||
+      (!compilation && !ambiguous && taggedReleaseYears.get(releaseKey(title, albumArtist)) === null);
+    const folderYear = stats?.tagged.size === 1 && stats.tagged.has(exactAlbumPart(albumArtist)) && stats.years.size === 1
+      ? stats.years.values().next().value : undefined;
+    const distinctYear = conflictingYears ? "__edition_" + (getAlbumYear(song) || folderYear || "unknown") : "";
     const groupKey = JSON.stringify([exactAlbumPart(title), exactAlbumPart(albumArtist), compilation || ambiguous ? directory : "", distinctYear, ambiguous]);
     visit(song, { title, albumArtist, groupKey, directory, compilation, distinctYear, ambiguous });
   });

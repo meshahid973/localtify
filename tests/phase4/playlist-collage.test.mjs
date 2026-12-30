@@ -179,3 +179,22 @@ test("daily mix and similar-songs covers use the same no-duplicates picker", () 
   assert.match(similar, /<MixCoverArtwork songs=\{seed.songs\}/);
   assert.doesNotMatch(similar, /<PlaylistCoverCollage/);
 });
+
+test("different year editions retain their own tiles across release folders", () => {
+  const pick = loadPicker();
+  const songs = ["1984","2024"].map(year => ({
+    ...song(year,"Live","/"+year+".jpg"), albumArtist:"Artist", year, filePath:"/music/"+year+"/01.flac"
+  }));
+  assert.deepEqual(ids(pick([...songs,song("b","B","/b.jpg"),song("c","C","/c.jpg")])), ["1984","2024","b","c"]);
+});
+
+test("a shared runtime pixel fallback is not proof that two albums share a cover", () => {
+  const pick = loadPicker();
+  const fallback = (id, album) => ({...song(id,album,"/missing/"+id+".jpg"), coverUrl:"media://art/shared", usesFallbackCover:true, coverSource:"fallback"});
+  const tracks = [fallback("a0","A"),fallback("b0","B"),song("a","A","/a.jpg"),song("b","B","/b.jpg"),song("c","C","/c.jpg"),song("d","D","/d.jpg")];
+  assert.deepEqual(ids(pick(tracks)), ["a","b","c","d"]);
+  assert.deepEqual(ids(pick([tracks[0],tracks[3]], undefined, true)), ["b"]);
+  assert.deepEqual(ids(pick(["A","B","C","D"].map(id => fallback(id,id)))), ["A"]);
+  const custom = {...song("custom","Other","/custom.png"), coverUrl:"media://art/shared", coverSource:"custom"};
+  assert.deepEqual(ids(pick([tracks[0],custom,...tracks.slice(3)])), ["custom","b","c","d"]);
+});

@@ -192,3 +192,38 @@ test("watched-folder import counts only newly committed files after asynchronous
     assert.deepEqual(result,{changedCount:1,importedCount:1,files:[fresh]});
   } finally { fs.rmSync(dir,{recursive:true,force:true}); }
 });
+
+test("a vanished Spotify auto-add output stays recoverable without claiming a stale library row", async () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "localtify-spotify-vanished-"));
+  const modulePath = require.resolve("../../electron/ipc/downloads.cjs");
+  const originalModule = require.cache[modulePath], originalBatch = downloader.downloadSpotifyBatch;
+  try {
+    const track = { id: "a".repeat(22), title: "Fixture" }, filePath = path.join(directory, "vanished.flac");
+    const store = createDownloadJobStore(directory);
+    const job = store.prepare({ source:"spotify", url:"https://open.spotify.com/track/" + track.id, track, folder:directory });
+    const result = { ok:true, source:"spotify", spotifyTrackId:track.id, filePath, recoveryId:job.id };
+    store.update(job.id, { status:"importing", importPending:true, result });
+    downloader.initDownloader({ userDataPath:directory });
+    downloader.downloadSpotifyBatch = async () => ({ downloads:[result] });
+    delete require.cache[modulePath];
+    const handlers = new Map(), events = [];
+    require(modulePath).registerDownloadsIpc({handle:(name, handler) => handlers.set(name,handler)}, {
+      getDownloadDirectory:() => directory, fileExists:() => false, isAudioFile:() => true,
+      listSongsShaped:() => [{ id:"obsolete", filePath, fileExists:false }]
+    });
+    const event = { sender:{ isDestroyed:() => false, send:(channel, payload) => events.push({channel,payload}) } };
+    const batch = await handlers.get("spotify-download-batch")(event, { tracks:[track], options:{autoAdd:true} });
+    const after = createDownloadJobStore(directory).get(job.id);
+    assert.equal(after.status,"interrupted");
+    assert.equal(after.importPending,true);
+    assert.equal(after.result.importedToLibrary,false);
+    assert.equal(batch.downloads[0].ok,false);
+    assert.equal(batch.downloads[0].status,"interrupted");
+    assert.equal(batch.downloads[0].importedToLibrary,false);
+    assert.deepEqual(events.map(({channel,payload}) => [channel,payload.status,payload.importedToLibrary]), [["download:progress","interrupted",false]]);
+  } finally {
+    downloader.downloadSpotifyBatch = originalBatch;
+    if (originalModule) require.cache[modulePath] = originalModule; else delete require.cache[modulePath];
+    fs.rmSync(directory,{recursive:true,force:true});
+  }
+});

@@ -374,7 +374,8 @@ async function readLocalAudioMetadata(filePath, options = {}) {
 function guardMetadataRepairPatch(original, current, patch) {
   if (!current || current.id !== original.id || current.filePath !== original.filePath) return {};
   const guarded = {};
-  const groups = [["title"], ["artist"], ["album"], ["genre"], ["albumArtist"], ["track"], ["disc"], ["year"], ["duration", "durationMs"], ["coverPath", "coverSource", "coverUpdatedAt"]];
+  const groups = [["title"], ["artist"], ["album"], ["genre"], ["albumArtist"], ["track"], ["disc"], ["year"], ["duration", "durationMs"], ["coverPath", "coverSource", "coverUpdatedAt"],
+    ["sourceType", "sourceProvider", "sourceUrl", "sourceProviderUrl", "sourceTrackId", "sourceMatchScore"]];
   for (const fields of groups) {
     if (fields.some(field => current[field] !== original[field])) continue;
     if (!fields.some(field => Object.hasOwn(patch, field) && patch[field] !== current[field])) continue;

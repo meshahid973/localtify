@@ -89,7 +89,7 @@ const savePlaylists = databaseRepositories.playlists.save;
 const { setDiscordActivity, clearDiscordActivity, getDiscordStatus, resetDiscordActivityCache } = require("./rpc.cjs");
 const { isDownloadFileInProgress } = require("./downloader.cjs");
 
-const { readLocalAudioMetadata } = require("./metadata-service.cjs");
+const { readLocalAudioMetadata, guardMetadataRepairPatch } = require("./metadata-service.cjs");
 const { findFolderCover, resolveSongCover } = require("./cover-service.cjs");
 
 const ipcRouter = createIpcRouter(ipcMain, {
@@ -902,10 +902,15 @@ async function handleAlbumFolderImport(event, payload = {}) {
         patch.coverSource = coverResult.coverSource || "none";
         patch.coverUpdatedAt = coverResult.coverUpdatedAt || new Date().toISOString();
       }
-      patchSong(existingSong.id, patch);
-      repairedExistingCount += 1;
-      if (durationMs > 0) repairedDurationCount += 1;
-      if (coverResult?.coverPath) repairedCoverCount += 1;
+      // Metadata and artwork reads yield. Only repair fields the user has not
+      // changed since the scan, and never apply old tags to a relinked song.
+      const guarded = guardMetadataRepairPatch(existingSong, getSong(existingSong.id), patch);
+      if (Object.keys(guarded).length) {
+        patchSong(existingSong.id, guarded);
+        repairedExistingCount += 1;
+        if (Object.hasOwn(guarded, "durationMs")) repairedDurationCount += 1;
+        if (Object.hasOwn(guarded, "coverPath")) repairedCoverCount += 1;
+      }
       continue;
     }
 

@@ -11,6 +11,8 @@ fs.mkdirSync(path.join(dir,"localitfy"),{recursive:true});
 app.setPath("userData",path.join(dir,"localitfy"));
 const root=path.resolve(__dirname,"..");
 const version=JSON.parse(fs.readFileSync(path.join(root,"package.json"),"utf8")).version;
+// The manual performance comparison executes this harness against an older build, too.
+const historicalBaseline=process.env.LOCALTIFY_QA_HISTORICAL_BASELINE==="1";
 const scrollTracks=Number(process.env.LOCALTIFY_QA_SCROLL_TRACKS||0);
 assert.ok([0,10000,50000,100000].includes(scrollTracks),"Supported scroll fixtures are 10k, 50k, or 100k tracks");
 const glassFallback=process.env.LOCALTIFY_QA_GLASS_FALLBACK==="1";
@@ -520,6 +522,14 @@ server.listen(5173,async()=>{
     await win.webContents.executeJavaScript(`[...document.querySelectorAll('.songContextMenu [role=menuitem]')].find(e=>e.textContent.trim()==='add to playlist').click()`);
     await until(()=>win.webContents.executeJavaScript("!!document.querySelector('.playlistPickerModal .playlistPickerItem')"),"playlist picker visible");
     assert.equal(await win.webContents.executeJavaScript("document.querySelector('.playlistPickerModal').getAttribute('aria-label')"),"Add song to playlist");
+    if(!historicalBaseline) {
+      const backdrop=await win.webContents.executeJavaScript(`(()=>{
+        const wrap=document.querySelector(".playlistPickerWrap");
+        return {blur:getComputedStyle(wrap).backdropFilter,quiet:wrap.closest(".app").dataset.platform==="linux" || matchMedia("(prefers-reduced-transparency: reduce)").matches};
+      })()`);
+      if(backdrop.quiet) assert.equal(backdrop.blur,"none","keep the low-transparency or Linux fallback");
+      else assert.match(backdrop.blur,/blur\(22px\)/,"the built modal uses the standard backdrop-filter");
+    }
     win.setMinimumSize(320,320);
     for(const [width,height] of [[480,320],[390,844],[1280,800]]) {
       win.setSize(width,height);
@@ -831,6 +841,30 @@ server.listen(5173,async()=>{
       await screenshot(win,"settings-"+mode);
       await win.webContents.executeJavaScript("document.querySelector('.sidebar [data-nav-id=library]').click()");
       await until(()=>win.webContents.executeJavaScript("!!document.querySelector('.librarySectionNav') && document.querySelector('.app').dataset.workspaceArtwork==='on'").catch(()=>false),"library "+mode);
+      if(!historicalBaseline) {
+        // Check the bundled cascade: the shell stylesheet loads after App.css.
+        const coverMotion=await win.webContents.executeJavaScript(`(()=>{
+          const cover=document.querySelector(".libraryPage .songArt.coverAura");
+          if(!cover)return null;
+          const img=new Image();img.className="coverImage";cover.appendChild(img);
+          try {
+            const reduced=matchMedia("(prefers-reduced-motion: reduce)").matches || !!img.closest('.app.reducedMotion,.app[data-motion-level="reduced"]');
+            const css=getComputedStyle(img),properties=css.transitionProperty.split(",").map(v=>v.trim());
+            const durations=()=>css.transitionDuration.split(",").map(v=>Math.round(parseFloat(v)*(v.trim().endsWith("ms")?1:1000)*1000)/1000);
+            const initial=durations();
+            img.classList.add("coverImageInstant");
+            return {reduced,properties,initial,swap:durations()};
+          } finally {img.remove();}
+        })()`);
+        assert.ok(coverMotion,"library cover is mounted");
+        assert.deepEqual(coverMotion.properties,["transform","filter","opacity"],"shell must preserve the cover fade");
+        if(coverMotion.reduced) {
+          assert.ok([...coverMotion.initial,...coverMotion.swap].every(ms=>ms<1),"reduced motion suppresses cover transitions");
+        } else {
+          assert.deepEqual(coverMotion.initial,[260,260,220],"first cover fades in");
+          assert.deepEqual(coverMotion.swap,[260,260,0],"ready artwork swaps without an opacity gap");
+        }
+      }
       await screenshot(win,"library-"+mode);
       const selectionBefore = await win.webContents.executeJavaScript("document.querySelector('.playerMeta strong')?.textContent");
       await win.webContents.executeJavaScript("[...document.querySelectorAll('.libraryAction')].find(b=>b.textContent==='Select tracks').click()");
@@ -1001,13 +1035,23 @@ server.listen(5173,async()=>{
             return geometry;
           })()`);
           assert.ok(geometry.width>0&&geometry.scroll<=geometry.width+3,"page overflow "+view+" "+mode+" "+JSON.stringify(geometry));
-          const artworkSelector = {home:".homeFeatureArt", artists:".artistCard",library:".libraryPage .songArt"}[view];
+          const artworkSelector = {home:".homeFeatureArt .coverAura", artists:".artistCard .coverAura", library:".libraryPage .songArt.coverAura"}[view];
           if(artworkSelector) {
             await until(()=>win.webContents.executeJavaScript(`(()=>{
-              const visible=[...document.querySelectorAll("${artworkSelector} .coverImage")].filter(img=>{
-                const r=img.getBoundingClientRect();return r.width>0 && r.height>0 && r.bottom>0 && r.top<innerHeight && r.right>0 && r.left<innerWidth;
+              const covers=document.querySelectorAll("${artworkSelector}");
+              if(!covers.length)return false;
+              return new Promise(resolve=>{
+                // Count painted slots, not virtual overscan behind clipped ancestors.
+                const observer=new IntersectionObserver(entries=>{
+                  observer.disconnect();
+                  const visible=entries.filter(({intersectionRect:r})=>r.width>0 && r.height>0);
+                  resolve(visible.length>0 && visible.every(({target})=>{
+                    const img=target.querySelector(':scope > .coverImage:not([aria-hidden="true"])');
+                    return img?.complete && img.naturalWidth>0 && img.classList.contains("isLoaded") && Number(getComputedStyle(img).opacity)>=0.99;
+                  }));
+                });
+                covers.forEach(cover=>observer.observe(cover));
               });
-              return visible.length>0 && visible.every(img=>img.complete && img.naturalWidth>0 && img.classList.contains("isLoaded"));
             })()`).catch(()=>false),"decoded visible "+view+" artwork "+mode+" "+width,10000);
           }
           if((width===1280 || width===1920) && view==="home"){

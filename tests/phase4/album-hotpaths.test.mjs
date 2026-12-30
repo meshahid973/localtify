@@ -267,3 +267,16 @@ test("multi-disc compilation uses tagged album artist, disc and track independen
   const untagged=track(6,2,1,"Separate credit",null);
   assert.equal(exports.buildLocalAlbumEntries([inputs[1],inputs[2],untagged]).length,2,"unrelated unknown credits are not attributed to a nearby tagged album");
 });
+
+test("tagged editions in different folders stay separate without splitting an undated disc", () => {
+  const track = (id, folder, year) => song(id, {
+    album:"Live", albumArtist:"Artist", artist:"Artist", year, filePath:"/music/"+folder+"/"+id+".flac"
+  });
+  const tracks = [track(1,"1984/CD1","1984"),track(2,"1984/CD2",null),track(3,"2024","2024")];
+  const albums = exports.buildLocalAlbumEntries(tracks);
+  assert.equal(albums.length, 2);
+  assert.deepEqual(ids(albums.find(a => a.year === "1984").songs), ["1","2"]);
+  assert.deepEqual(ids(albums.find(a => a.year === "2024").songs), ["3"]);
+  const sameRelease = exports.buildLocalAlbumEntries([tracks[0], track(4,"elsewhere","1984")]);
+  assert.equal(sameRelease.length, 1);
+});

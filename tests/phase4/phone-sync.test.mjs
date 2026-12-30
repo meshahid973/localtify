@@ -262,6 +262,32 @@ test("playlist persistence rebases a conflicting database write and retains both
 });
 
 
+test("playlist bootstrap refreshes once when another window changes the captured snapshot", async () => {
+  const {createPlaylistPersistence} = compile("src/features/playlists/playlistPersistence.ts", {"./playlistMerge":playlistMerge});
+  const snapshot = [playlist("p", ["a"])];
+  const latest = [{...snapshot[0], name:"renamed elsewhere"}];
+  let reads = 0, shown;
+  const makeController = () => createPlaylistPersistence({
+    read: async () => { reads++; return latest; },
+    save: async () => { throw Error("a remote refresh must not write"); },
+    publish: next => { shown = plain(next); }, journal() {}, failed: error => { throw error; }
+  });
+  const idle = makeController();
+  idle.initialize(snapshot);
+  assert.equal(await idle.flush(), true);
+  assert.equal(reads, 0, "normal startup does not duplicate the bootstrap read");
+
+  const booting = makeController();
+  booting.remote([]);
+  booting.remote(latest);
+  booting.initialize(snapshot);
+  assert.equal(await booting.flush(), true);
+  assert.deepEqual(shown, latest);
+  assert.deepEqual(plain(booting.committed()), latest);
+  await booting.flush();
+  assert.equal(reads, 1, "coalesce early notifications without polling");
+});
+
 test("a failed notification refresh is retried even after the local write committed", async () => {
   const {createPlaylistPersistence} = compile("src/features/playlists/playlistPersistence.ts", {"./playlistMerge":playlistMerge});
   let remote = [playlist("p", ["a"])], refreshDown = true;

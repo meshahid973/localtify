@@ -20,7 +20,7 @@ function finalizeDownloadImport(event, results, songs, error = "") {
         ...item, type: "download", id: item.recoveryId || item.url,
         status: error ? "interrupted" : "done", progress: 100, error: error || undefined,
         importedToLibrary: Boolean(song), librarySongId: song?.id || "",
-        message: error ? "Audio saved. Resume to finish adding it to the library." : song ? "Added to library" : "Downloaded"
+        message: error ? "Resume to finish adding this download to the library." : song ? "Added to library" : "Downloaded"
         };
         event.sender.send("download:progress", payload);
         if (item.source === "spotify" && !error) event.sender.send("spotdl-track-done", payload);
@@ -28,7 +28,7 @@ function finalizeDownloadImport(event, results, songs, error = "") {
     }
   }
   return error
-    ? results?.map(item => item.ok ? { ...item, ok: false, status: "interrupted", error: `Audio saved; library import failed: ${error}` } : item) || [{ ok: false, error }]
+    ? results?.map(item => item.ok ? { ...item, ok: false, status: "interrupted", error: `Library import failed: ${error}` } : item) || [{ ok: false, error }]
     : results;
 }
 

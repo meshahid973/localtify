@@ -93,8 +93,9 @@ export function createPlaylistPersistence({ read, save, publish, journal, failed
       if (initialized) void flush();
     },
     remote(next: Playlist[]) {
-      if (!initialized) return;
-      if (pending) { remoteChanged = true; return; }
+      // The bootstrap snapshot may predate this notification. Read the latest
+      // state after initialization instead of overwriting it with that snapshot.
+      if (!initialized || pending) { remoteChanged = true; return; }
       adopt(next);
       if (!samePlaylists(base, draft) || journalError !== undefined) void flush();
     },
